@@ -35,6 +35,10 @@ const DESK_RED: f64 = 0.898;
 const DESK_GREEN: f64 = 0.906;
 const DESK_BLUE: f64 = 0.922;
 const VIEW_MARGIN_PX: f64 = 24.0;
+/// Pointer distance from the set-square hypotenuse that starts edge snapping (logical pixels).
+const RULER_SNAP_PX: f64 = 30.0;
+/// Extra radius around the protractor half-disc that starts a line at the `0 cm` mark.
+const PROTRACTOR_START_TOL_PX: f64 = 8.0;
 
 /// GTK widgets that the canvas updates or keeps in sync.
 pub struct Chrome {
@@ -80,6 +84,16 @@ pub struct Chrome {
 enum RulerDragMode {
     Move,
     RotateResize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DrawRulerMode {
+    #[default]
+    Free,
+    /// The gesture started near the hypotenuse, so every point is projected onto it.
+    EdgeLocked,
+    /// The gesture started on the protractor scale, so the line starts at the `0 cm` mark.
+    FromOrigin,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -160,6 +174,7 @@ pub struct Canvas {
     ruler: skrivelio_render::RulerState,
     grid: skrivelio_render::GridState,
     ruler_drag: Option<RulerDrag>,
+    draw_ruler_mode: DrawRulerMode,
     caret_visible: bool,
     caret_blink_running: bool,
     last_click: Option<(Instant, Point)>,
@@ -213,6 +228,7 @@ impl Canvas {
             ruler: skrivelio_render::RulerState::default(),
             grid: skrivelio_render::GridState::default(),
             ruler_drag: None,
+            draw_ruler_mode: DrawRulerMode::default(),
             caret_visible: true,
             caret_blink_running: false,
             last_click: None,
@@ -279,6 +295,7 @@ impl Canvas {
         self.ruler = skrivelio_render::RulerState::default();
         self.grid = skrivelio_render::GridState::default();
         self.ruler_drag = None;
+        self.draw_ruler_mode = DrawRulerMode::default();
         self.caret_visible = true;
         self.caret_blink_running = false;
         self.last_click = None;
@@ -666,7 +683,7 @@ impl Canvas {
         let doc = Point::new(page_origin.x + local.x, page_origin.y + local.y);
         match self
             .ruler
-            .snap_point(doc, 12.0 / self.viewport.zoom.max(1e-6), shift)
+            .snap_point(doc, RULER_SNAP_PX / self.viewport.zoom.max(1e-6), shift)
         {
             Some((snapped, along_cm)) => (
                 Point::new(snapped.x - page_origin.x, snapped.y - page_origin.y),
@@ -690,6 +707,53 @@ impl Canvas {
             return (skrivelio_render::snap_point_pt(local, &self.grid), None);
         }
         (local, None)
+    }
+
+    fn begin_draw_snap_local(
+        &mut self,
+        page_origin: Point,
+        local: Point,
+        modifiers: Modifiers,
+    ) -> Point {
+        let doc = Point::new(page_origin.x + local.x, page_origin.y + local.y);
+        let mode = ruler_draw_mode(
+            &self.ruler,
+            self.editor.active_tool,
+            doc,
+            self.viewport.zoom,
+        );
+        self.draw_ruler_mode = mode;
+        match mode {
+            DrawRulerMode::Free => self.draw_snap_local(page_origin, local, modifiers).0,
+            DrawRulerMode::EdgeLocked => {
+                let tolerance = RULER_SNAP_PX / self.viewport.zoom.max(1e-6);
+                match self.ruler.snap_point(doc, tolerance, modifiers.shift) {
+                    Some((snapped, _)) => {
+                        Point::new(snapped.x - page_origin.x, snapped.y - page_origin.y)
+                    }
+                    None => {
+                        self.draw_ruler_mode = DrawRulerMode::Free;
+                        self.draw_snap_local(page_origin, local, modifiers).0
+                    }
+                }
+            }
+            DrawRulerMode::FromOrigin => {
+                let zero = self.ruler.zero_pt();
+                Point::new(zero.x - page_origin.x, zero.y - page_origin.y)
+            }
+        }
+    }
+
+    fn draw_pointer_local(&self, page_origin: Point, local: Point, modifiers: Modifiers) -> Point {
+        match self.draw_ruler_mode {
+            DrawRulerMode::Free => self.draw_snap_local(page_origin, local, modifiers).0,
+            DrawRulerMode::EdgeLocked => {
+                let doc = Point::new(page_origin.x + local.x, page_origin.y + local.y);
+                let (snapped, _) = self.ruler.project_point(doc, modifiers.shift);
+                Point::new(snapped.x - page_origin.x, snapped.y - page_origin.y)
+            }
+            DrawRulerMode::FromOrigin => local,
+        }
     }
 
     fn update_ruler_drag_inner(&mut self, doc: Point, shift: bool) {
@@ -963,6 +1027,42 @@ impl Canvas {
     }
 }
 
+fn ruler_draw_mode(
+    ruler: &skrivelio_render::RulerState,
+    tool: ToolKind,
+    doc: Point,
+    zoom: f64,
+) -> DrawRulerMode {
+    if !ruler.visible || !ruler.snap_enabled {
+        return DrawRulerMode::Free;
+    }
+    let zoom = zoom.max(1e-6);
+    // Starting in the edge band always wins: once a gesture grabs the hypotenuse it must stay
+    // there. The protractor origin mode only applies away from that band.
+    if matches!(tool, ToolKind::Line | ToolKind::Arrow | ToolKind::Pen)
+        && ruler.snap_point(doc, RULER_SNAP_PX / zoom, false).is_some()
+    {
+        return DrawRulerMode::EdgeLocked;
+    }
+    if tool == ToolKind::Line && ruler.protractor_contains(doc, PROTRACTOR_START_TOL_PX / zoom) {
+        return DrawRulerMode::FromOrigin;
+    }
+    DrawRulerMode::Free
+}
+
+/// Shift is consumed by millimetre snapping while edge-locked; it must not also rotate the
+/// already-projected endpoint away from the hypotenuse.
+fn draw_controller_modifiers(mode: DrawRulerMode, modifiers: Modifiers) -> Modifiers {
+    if mode == DrawRulerMode::EdgeLocked {
+        Modifiers {
+            shift: false,
+            ..modifiers
+        }
+    } else {
+        modifiers
+    }
+}
+
 /// Map a document-space point into an unrotated text-box local coordinate.
 fn text_session_local_point(
     doc_point: Point,
@@ -1210,6 +1310,7 @@ pub fn set_ruler_visible(state: &Rc<RefCell<Canvas>>, visible: bool) {
     }
     canvas.ruler.visible = visible;
     canvas.ruler_drag = None;
+    canvas.draw_ruler_mode = DrawRulerMode::Free;
     canvas.refresh_chrome();
     canvas.area.queue_draw();
 }
@@ -2168,6 +2269,7 @@ fn begin_primary(
     let mut committed_text_click = false;
     {
         let mut canvas = state.borrow_mut();
+        canvas.draw_ruler_mode = DrawRulerMode::Free;
         canvas.pointer = Point::new(x, y);
         canvas.drag_start_view = canvas.pointer;
         if canvas.space_down {
@@ -2178,6 +2280,7 @@ fn begin_primary(
         let shift = event_state.contains(gdk::ModifierType::SHIFT_MASK);
         let zoom = canvas.viewport.zoom;
         let doc = canvas.viewport.px_to_doc(canvas.pointer);
+        let draw_mode = ruler_draw_mode(&canvas.ruler, canvas.editor.active_tool, doc, zoom);
         if canvas.ruler.visible {
             if canvas.ruler.hit_test_rotate_handle(doc, zoom) {
                 canvas.ruler_drag = Some(RulerDrag {
@@ -2192,9 +2295,10 @@ fn begin_primary(
             if canvas.ruler.hit_test_body(doc, 8.0 / zoom.max(1e-6)) {
                 let near_edge = canvas
                     .ruler
-                    .snap_point(doc, 12.0 / zoom.max(1e-6), false)
+                    .snap_point(doc, RULER_SNAP_PX / zoom.max(1e-6), false)
                     .is_some();
-                if !(near_edge && canvas.editor.active_tool.is_draw()) {
+                let starts_on_protractor = draw_mode == DrawRulerMode::FromOrigin;
+                if !((near_edge || starts_on_protractor) && canvas.editor.active_tool.is_draw()) {
                     canvas.ruler_drag = Some(RulerDrag {
                         mode: RulerDragMode::Move,
                         start_doc: doc,
@@ -2364,9 +2468,16 @@ fn begin_primary(
                             .iter()
                             .find(|page| page.id == page_id)
                             .map_or(Point::default(), |page| page.origin);
-                        let (draw_local, _) = canvas.draw_snap_local(page_origin, local, modifiers);
+                        let draw_local =
+                            canvas.begin_draw_snap_local(page_origin, local, modifiers);
+                        let draw_mode = canvas.draw_ruler_mode;
                         let Canvas { draw, editor, .. } = &mut *canvas;
                         draw.press(editor, draw_local, modifiers);
+                        if draw_mode == DrawRulerMode::FromOrigin {
+                            // A click on the scale should already show the line from the 0 mark
+                            // to the cursor; dragging then extends it.
+                            draw.move_to(local, draw_controller_modifiers(draw_mode, modifiers));
+                        }
                         canvas.tool_pressed = true;
                     }
                 }
@@ -2422,8 +2533,9 @@ fn feed_pen_history_point(
                 .map(|page| page.origin)
         })
         .unwrap_or_default();
-    let (draw_local, _) = canvas.draw_snap_local(page_origin, local, modifiers);
-    canvas.draw.move_to(draw_local, modifiers);
+    let draw_local = canvas.draw_pointer_local(page_origin, local, modifiers);
+    let draw_modifiers = draw_controller_modifiers(canvas.draw_ruler_mode, modifiers);
+    canvas.draw.move_to(draw_local, draw_modifiers);
 }
 
 fn update_primary(
@@ -2486,8 +2598,9 @@ fn update_primary(
     match canvas.editor.active_tool {
         ToolKind::Select | ToolKind::BoxSelect => canvas.select.move_to(local, zoom, modifiers),
         tool if tool.is_draw() => {
-            let (draw_local, _) = canvas.draw_snap_local(page_origin, local, modifiers);
-            canvas.draw.move_to(draw_local, modifiers);
+            let draw_local = canvas.draw_pointer_local(page_origin, local, modifiers);
+            let draw_modifiers = draw_controller_modifiers(canvas.draw_ruler_mode, modifiers);
+            canvas.draw.move_to(draw_local, draw_modifiers);
         }
         _ => {}
     }
@@ -2542,12 +2655,14 @@ fn end_primary(state: &Rc<RefCell<Canvas>>, x: f64, y: f64, event_state: gdk::Mo
             select.release(editor, local, zoom, modifiers)
         }
         tool if tool.is_draw() => {
-            let (draw_local, _) = canvas.draw_snap_local(page_origin, local, modifiers);
+            let draw_local = canvas.draw_pointer_local(page_origin, local, modifiers);
+            let draw_modifiers = draw_controller_modifiers(canvas.draw_ruler_mode, modifiers);
             let Canvas { draw, editor, .. } = &mut *canvas;
-            draw.release(editor, draw_local, modifiers)
+            draw.release(editor, draw_local, draw_modifiers)
         }
         _ => Ok(false),
     };
+    canvas.draw_ruler_mode = DrawRulerMode::Free;
     match result {
         Ok(true) => canvas.after_mutation(),
         Ok(false) => {
@@ -2596,6 +2711,7 @@ pub fn set_tool(state: &Rc<RefCell<Canvas>>, tool: ToolKind) {
         select.cancel(editor);
     }
     canvas.draw.cancel();
+    canvas.draw_ruler_mode = DrawRulerMode::Free;
     canvas.draw.set_tool(tool);
     canvas.editor.active_tool = tool;
     canvas.refresh_chrome();
@@ -3523,6 +3639,7 @@ pub fn escape(state: &Rc<RefCell<Canvas>>) -> bool {
     }
     if canvas.draw.is_active() {
         canvas.draw.cancel();
+        canvas.draw_ruler_mode = DrawRulerMode::Free;
         canvas.area.queue_draw();
         return true;
     }
@@ -4147,6 +4264,79 @@ mod tests {
             painted > 10,
             "rotated edit overlay should paint an outline/caret, got {painted} pixels"
         );
+    }
+
+    #[test]
+    fn draw_ruler_mode_prefers_protractor_start_then_edge_lock() {
+        let ruler = skrivelio_render::RulerState {
+            visible: true,
+            origin_pt: Point::new(100.0, 100.0),
+            ..skrivelio_render::RulerState::default()
+        };
+        let center = ruler.protractor_center();
+        // Deep inside the half-disc, away from the ever-priority edge band.
+        let protractor_start = Point::new(center.x, center.y + 40.0);
+        assert_eq!(
+            ruler_draw_mode(&ruler, ToolKind::Line, protractor_start, 1.0),
+            DrawRulerMode::FromOrigin
+        );
+        let near_edge = Point::new(
+            ruler.origin_pt.x + skrivelio_render::cm_to_pt(13.5),
+            ruler.origin_pt.y + 10.0,
+        );
+        assert_eq!(
+            ruler_draw_mode(&ruler, ToolKind::Line, near_edge, 1.0),
+            DrawRulerMode::EdgeLocked
+        );
+        assert_eq!(
+            ruler_draw_mode(&ruler, ToolKind::Arrow, near_edge, 1.0),
+            DrawRulerMode::EdgeLocked
+        );
+        assert_eq!(
+            ruler_draw_mode(&ruler, ToolKind::Pen, near_edge, 1.0),
+            DrawRulerMode::EdgeLocked
+        );
+        assert_eq!(
+            ruler_draw_mode(&ruler, ToolKind::Rect, near_edge, 1.0),
+            DrawRulerMode::Free
+        );
+        let far = Point::new(ruler.origin_pt.x, ruler.origin_pt.y + 200.0);
+        assert_eq!(
+            ruler_draw_mode(&ruler, ToolKind::Line, far, 1.0),
+            DrawRulerMode::Free
+        );
+        // A point inside both the protractor and the enlarged edge band must stay edge-locked.
+        let overlap = Point::new(
+            ruler.origin_pt.x + skrivelio_render::cm_to_pt(9.0),
+            ruler.origin_pt.y + 29.0,
+        );
+        assert_eq!(
+            ruler_draw_mode(&ruler, ToolKind::Line, overlap, 1.0),
+            DrawRulerMode::EdgeLocked
+        );
+    }
+
+    #[test]
+    fn from_origin_starts_at_the_centre_zero_mark() {
+        let ruler = skrivelio_render::RulerState {
+            visible: true,
+            origin_pt: Point::new(100.0, 100.0),
+            ..skrivelio_render::RulerState::default()
+        };
+        let zero = ruler.zero_pt();
+        assert!((zero.x - (100.0 + ruler.length_pt() / 2.0)).abs() < 1e-9);
+        assert!((zero.y - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn edge_locked_gestures_ignore_shift_angle_constraints() {
+        let modifiers = Modifiers {
+            shift: true,
+            alt: false,
+            ctrl: false,
+        };
+        assert!(!draw_controller_modifiers(DrawRulerMode::EdgeLocked, modifiers).shift);
+        assert!(draw_controller_modifiers(DrawRulerMode::FromOrigin, modifiers).shift);
     }
 
     #[test]

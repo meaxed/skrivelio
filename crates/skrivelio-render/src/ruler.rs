@@ -44,7 +44,7 @@ pub fn pt_to_cm(pt: f64) -> f64 {
 pub struct RulerState {
     /// Whether the set square is shown.
     pub visible: bool,
-    /// Start of the `0 cm` mark (hypotenuse start) in document points.
+    /// Left end of the hypotenuse in document points.
     pub origin_pt: Point,
     /// Set-square angle in degrees (`0` right, `+90` up).
     pub angle_deg: f64,
@@ -91,6 +91,17 @@ impl RulerState {
         self.length_pt() * PROTRACTOR_RADIUS_RATIO
     }
 
+    /// Centre `0 cm` mark of the hypotenuse scale in document points.
+    #[must_use]
+    pub fn zero_pt(&self) -> Point {
+        let edge = self.edge_dir();
+        let half = self.length_pt() / 2.0;
+        Point::new(
+            self.origin_pt.x + edge.x * half,
+            self.origin_pt.y + edge.y * half,
+        )
+    }
+
     /// Move the set square so the triangle centroid sits on `center_pt`.
     pub fn center_on(&mut self, center_pt: Point) {
         let edge = self.edge_dir();
@@ -121,13 +132,10 @@ impl RulerState {
     /// Right-angle corner (back apex) of the triangle in document points.
     #[must_use]
     pub fn apex(&self) -> Point {
-        let edge = self.edge_dir();
+        let zero = self.zero_pt();
         let normal = self.body_normal();
         let half = self.length_pt() / 2.0;
-        Point::new(
-            self.origin_pt.x + edge.x * half + normal.x * half,
-            self.origin_pt.y + edge.y * half + normal.y * half,
-        )
+        Point::new(zero.x + normal.x * half, zero.y + normal.y * half)
     }
 
     /// Unit vector along the straightedge in document coordinates.
@@ -207,19 +215,38 @@ impl RulerState {
         if along < -tol_pt || along > length + tol_pt || normal.abs() > tol_pt {
             return None;
         }
-        let mut along = along.clamp(0.0, length);
-        if snap_mm {
-            let millimetre = mm_to_pt(1.0);
-            along = (along / millimetre).round() * millimetre;
+        Some(self.point_at_along(along.clamp(0.0, length), snap_mm))
+    }
+
+    /// Closest point on the straightedge, regardless of the distance from it.
+    #[must_use]
+    pub fn project_point(&self, doc_pt: Point, snap_mm: bool) -> (Point, f64) {
+        let (along, _) = self.edge_coords(doc_pt);
+        self.point_at_along(along.clamp(0.0, self.length_pt()), snap_mm)
+    }
+
+    /// Whether `doc_pt` is inside the protractor half-disc, where a line starts at the `0 cm` mark.
+    #[must_use]
+    pub fn protractor_contains(&self, doc_pt: Point, tol_pt: f64) -> bool {
+        if !self.visible || !self.snap_enabled {
+            return false;
         }
-        let edge = self.edge_dir();
-        Some((
-            Point::new(
-                self.origin_pt.x + edge.x * along,
-                self.origin_pt.y + edge.y * along,
-            ),
-            pt_to_cm(along),
-        ))
+        let center = self.protractor_center();
+        let radius = self.protractor_radius_pt();
+        if (doc_pt.x - center.x).hypot(doc_pt.y - center.y) > radius + tol_pt {
+            return false;
+        }
+        let (_, normal) = self.edge_coords(doc_pt);
+        normal + 1e-9 >= self.length_pt() * PROTRACTOR_INSET_RATIO - tol_pt
+    }
+
+    /// Centre of the protractor semicircle in document points.
+    #[must_use]
+    pub fn protractor_center(&self) -> Point {
+        let zero = self.zero_pt();
+        let normal = self.body_normal();
+        let inset = self.length_pt() * PROTRACTOR_INSET_RATIO;
+        Point::new(zero.x + normal.x * inset, zero.y + normal.y * inset)
     }
 
     /// Rotate the set square, normalizing into `0..360`.
@@ -233,6 +260,21 @@ impl RulerState {
         let edge = self.edge_dir();
         let normal = self.body_normal();
         (dx * edge.x + dy * edge.y, dx * normal.x + dy * normal.y)
+    }
+
+    fn point_at_along(&self, mut along: f64, snap_mm: bool) -> (Point, f64) {
+        if snap_mm {
+            let millimetre = mm_to_pt(1.0);
+            along = (along / millimetre).round() * millimetre;
+        }
+        let edge = self.edge_dir();
+        (
+            Point::new(
+                self.origin_pt.x + edge.x * along,
+                self.origin_pt.y + edge.y * along,
+            ),
+            pt_to_cm(along),
+        )
     }
 }
 
@@ -273,12 +315,12 @@ pub fn paint_ruler(cr: &cairo::Context, viewport: &ViewportTransform, ruler: &Ru
 
     setup_text(cr, 9.0);
     let millimetre = mm_to_pt(1.0);
-    let length_mm = (ruler.length_pt() / millimetre).floor() as i64;
-    for index in 0..=length_mm {
+    let zero = viewport.doc_to_px(ruler.zero_pt());
+    let half_mm = ruler.length_pt() / 2.0 / millimetre;
+    let first_index = (-half_mm).ceil() as i64;
+    let last_index = half_mm.floor() as i64;
+    for index in first_index..=last_index {
         let along_pt = index as f64 * millimetre;
-        if along_pt > ruler.length_pt() + 1e-6 {
-            break;
-        }
         let major = index % 10 == 0;
         let medium = index % 5 == 0;
         if !major && !medium && zoom < 0.5 {
@@ -292,8 +334,8 @@ pub fn paint_ruler(cr: &cairo::Context, viewport: &ViewportTransform, ruler: &Ru
             5.0
         };
         let base = Point::new(
-            origin.x + edge_px.x * along_pt * zoom,
-            origin.y + edge_px.y * along_pt * zoom,
+            zero.x + edge_px.x * along_pt * zoom,
+            zero.y + edge_px.y * along_pt * zoom,
         );
         cr.move_to(base.x, base.y);
         cr.line_to(base.x + normal_px.x * tick, base.y + normal_px.y * tick);
@@ -301,7 +343,7 @@ pub fn paint_ruler(cr: &cairo::Context, viewport: &ViewportTransform, ruler: &Ru
         cr.set_line_width(if major { 1.3 } else { 0.8 });
         let _ = cr.stroke();
         if major {
-            let label = format!("{}", index / 10);
+            let label = format!("{}", (index / 10).abs());
             let text = Point::new(
                 base.x + normal_px.x * (tick + 11.0),
                 base.y + normal_px.y * (tick + 11.0),
@@ -317,12 +359,8 @@ pub fn paint_ruler(cr: &cairo::Context, viewport: &ViewportTransform, ruler: &Ru
     }
 
     // Protractor semicircle centred on the hypotenuse, curving towards the apex.
-    let midpoint = Point::new(origin.x + edge_px.x * half, origin.y + edge_px.y * half);
     let inset = length_px * PROTRACTOR_INSET_RATIO;
-    let center = Point::new(
-        midpoint.x + normal_px.x * inset,
-        midpoint.y + normal_px.y * inset,
-    );
+    let center = viewport.doc_to_px(ruler.protractor_center());
     let radius = ruler.protractor_radius_pt() * zoom;
     let reach = half - inset;
     let label_size = (length_px * 0.016).clamp(5.5, 11.0);
@@ -687,6 +725,65 @@ mod tests {
                 "knob {knob_rim:?} outside {bounds:?} at {angle}°"
             );
         }
+    }
+
+    #[test]
+    fn zero_mark_is_the_hypotenuse_midpoint() {
+        let mut ruler = RulerState {
+            visible: true,
+            origin_pt: Point::new(40.0, 60.0),
+            ..RulerState::default()
+        };
+        for angle in [0.0, 45.0, 90.0, 217.0] {
+            ruler.set_angle(angle);
+            let edge = ruler.edge_dir();
+            let expected = Point::new(
+                ruler.origin_pt.x + edge.x * ruler.length_pt() / 2.0,
+                ruler.origin_pt.y + edge.y * ruler.length_pt() / 2.0,
+            );
+            approx(ruler.zero_pt(), expected);
+        }
+    }
+
+    #[test]
+    fn projecting_far_away_points_uses_the_closest_edge_position() {
+        let ruler = RulerState {
+            visible: true,
+            origin_pt: Point::new(10.0, 10.0),
+            ..RulerState::default()
+        };
+        let target = Point::new(10.0 + cm_to_pt(5.0), 10.0 + 200.0);
+        let (projected, along_cm) = ruler.project_point(target, false);
+        assert!((along_cm - 5.0).abs() < 1e-9);
+        assert!((projected.x - target.x).abs() < 1e-9);
+        assert!((projected.y - ruler.origin_pt.y).abs() < 1e-9);
+
+        let beyond = Point::new(10.0 + cm_to_pt(100.0), 10.0 - 50.0);
+        let (projected, along_cm) = ruler.project_point(beyond, false);
+        assert!((along_cm - pt_to_cm(ruler.length_pt())).abs() < 1e-9);
+        assert!((projected.x - (ruler.origin_pt.x + ruler.length_pt())).abs() < 1e-9);
+    }
+
+    #[test]
+    fn protractor_region_is_the_half_disc_not_the_hypotenuse() {
+        let ruler = RulerState {
+            visible: true,
+            origin_pt: Point::new(40.0, 60.0),
+            ..RulerState::default()
+        };
+        let center = ruler.protractor_center();
+        assert!(ruler.protractor_contains(center, 0.0));
+        let above_diameter = Point::new(center.x, center.y - 1.0);
+        assert!(!ruler.protractor_contains(above_diameter, 0.0));
+        let outside = Point::new(center.x + ruler.protractor_radius_pt() + 1.0, center.y);
+        assert!(!ruler.protractor_contains(outside, 0.0));
+
+        let mut hidden = ruler.clone();
+        hidden.visible = false;
+        assert!(!hidden.protractor_contains(center, 0.0));
+        let mut snapping_off = ruler;
+        snapping_off.snap_enabled = false;
+        assert!(!snapping_off.protractor_contains(center, 0.0));
     }
 
     #[test]
