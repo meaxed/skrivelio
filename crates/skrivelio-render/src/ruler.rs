@@ -39,6 +39,15 @@ pub fn pt_to_cm(pt: f64) -> f64 {
     pt / mm_to_pt(10.0)
 }
 
+/// End knob of the set square.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RulerHandle {
+    /// Knob at the left end of the hypotenuse.
+    Left,
+    /// Knob at the right end of the hypotenuse.
+    Right,
+}
+
 /// Ephemeral UI state for the on-canvas set square.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RulerState {
@@ -113,20 +122,47 @@ impl RulerState {
         );
     }
 
-    /// Aim the far knob at `doc_pt`, updating both the angle and the hypotenuse length.
+    /// Aim the right knob at `doc_pt`, keeping the left end fixed.
     ///
-    /// The direction to the point sets the rotation; its distance from the origin sets the size,
-    /// so dragging the knob towards or away from the start resizes the set square. When
+    /// The direction to the point sets the rotation; its distance from the left end sets the size,
+    /// so dragging the knob towards or away from the other end resizes the set square. When
     /// `angle_snap_deg` is set, the angle is quantized to that increment.
     pub fn aim_handle(&mut self, doc_pt: Point, angle_snap_deg: Option<f64>) {
-        let dx = doc_pt.x - self.origin_pt.x;
-        let dy = doc_pt.y - self.origin_pt.y;
-        let mut angle = (-dy).atan2(dx).to_degrees();
+        let anchor = self.origin_pt;
+        self.aim_handle_from(anchor, RulerHandle::Right, doc_pt, angle_snap_deg);
+    }
+
+    /// Aim one end knob at `doc_pt`, keeping the opposite end (the `anchor`) fixed.
+    ///
+    /// Dragging either knob sets both the ruler angle and its hypotenuse length, so both ends
+    /// rotate and resize the set square symmetrically.
+    pub fn aim_handle_from(
+        &mut self,
+        anchor: Point,
+        side: RulerHandle,
+        doc_pt: Point,
+        angle_snap_deg: Option<f64>,
+    ) {
+        let dx = doc_pt.x - anchor.x;
+        let dy = doc_pt.y - anchor.y;
+        let distance = dx.hypot(dy).max(1e-9);
+        let mut angle = match side {
+            // The edge points from the fixed left end towards the dragged right knob.
+            RulerHandle::Right => (-dy).atan2(dx).to_degrees(),
+            // The edge points from the fixed right end back towards the dragged left knob.
+            RulerHandle::Left => dy.atan2(-dx).to_degrees(),
+        };
         if let Some(step) = angle_snap_deg.filter(|step| *step > 0.0) {
             angle = (angle / step).round() * step;
         }
         self.set_angle(angle);
-        self.set_length_cm(pt_to_cm(dx.hypot(dy)));
+        self.set_length_cm(pt_to_cm(distance));
+        let edge = self.edge_dir();
+        let length = self.length_pt();
+        self.origin_pt = match side {
+            RulerHandle::Right => anchor,
+            RulerHandle::Left => Point::new(anchor.x - edge.x * length, anchor.y - edge.y * length),
+        };
     }
 
     /// Right-angle corner (back apex) of the triangle in document points.
@@ -152,7 +188,7 @@ impl RulerState {
         Point::new(radians.sin(), radians.cos())
     }
 
-    /// Centre of the circular rotate handle on the front edge at the far end.
+    /// Centre of the right-end rotate handle on the front edge.
     #[must_use]
     pub fn rotate_handle(&self) -> Point {
         let edge = self.edge_dir();
@@ -161,6 +197,28 @@ impl RulerState {
             self.origin_pt.x + edge.x * length,
             self.origin_pt.y + edge.y * length,
         )
+    }
+
+    /// Position of one of the two end knobs.
+    #[must_use]
+    pub fn handle(&self, side: RulerHandle) -> Point {
+        match side {
+            RulerHandle::Left => self.origin_pt,
+            RulerHandle::Right => self.rotate_handle(),
+        }
+    }
+
+    /// Hit-test either end knob (screen-constant radius at `zoom`).
+    #[must_use]
+    pub fn hit_test_handle(&self, doc_pt: Point, zoom: f64) -> Option<RulerHandle> {
+        let radius = 10.0 / zoom.max(1e-6);
+        for side in [RulerHandle::Left, RulerHandle::Right] {
+            let handle = self.handle(side);
+            if (doc_pt.x - handle.x).hypot(doc_pt.y - handle.y) <= radius {
+                return Some(side);
+            }
+        }
+        None
     }
 
     /// Hit-test the triangular set-square body.
@@ -175,12 +233,10 @@ impl RulerState {
             && normal <= length - along + tol_pt
     }
 
-    /// Hit-test the rotate handle (screen-constant radius at `zoom`).
+    /// Hit-test the right rotate handle (screen-constant radius at `zoom`).
     #[must_use]
     pub fn hit_test_rotate_handle(&self, doc_pt: Point, zoom: f64) -> bool {
-        let handle = self.rotate_handle();
-        let radius = 10.0 / zoom.max(1e-6);
-        (doc_pt.x - handle.x).hypot(doc_pt.y - handle.y) <= radius
+        self.hit_test_handle(doc_pt, zoom) == Some(RulerHandle::Right)
     }
 
     /// Screen-space bounds of everything painted by [`paint_ruler`] in this viewport.
@@ -439,14 +495,16 @@ pub fn paint_ruler(cr: &cairo::Context, viewport: &ViewportTransform, ruler: &Ru
     }
     let _ = cr.restore();
 
-    // Reset the path before the arc so it cannot be connected to earlier geometry.
-    cr.new_path();
-    let handle = viewport.doc_to_px(ruler.rotate_handle());
-    cr.arc(handle.x, handle.y, 7.0, 0.0, std::f64::consts::TAU);
-    cr.set_source_rgb(1.0, 1.0, 1.0);
-    let _ = cr.fill_preserve();
-    cr.set_source_rgba(0.12, 0.35, 0.65, 1.0);
-    let _ = cr.stroke();
+    for side in [RulerHandle::Left, RulerHandle::Right] {
+        // Reset the path before the arc so it cannot be connected to earlier geometry.
+        cr.new_path();
+        let handle = viewport.doc_to_px(ruler.handle(side));
+        cr.arc(handle.x, handle.y, 7.0, 0.0, std::f64::consts::TAU);
+        cr.set_source_rgb(1.0, 1.0, 1.0);
+        let _ = cr.fill_preserve();
+        cr.set_source_rgba(0.12, 0.35, 0.65, 1.0);
+        let _ = cr.stroke();
+    }
 
     let _ = cr.restore();
 }
@@ -629,6 +687,53 @@ mod tests {
     }
 
     #[test]
+    fn left_knob_rotates_and_resizes_around_the_right_end() {
+        let mut ruler = RulerState {
+            visible: true,
+            origin_pt: Point::new(100.0, 120.0),
+            ..RulerState::default()
+        };
+        let right = ruler.rotate_handle();
+        let target = Point::new(right.x - cm_to_pt(12.0), right.y);
+        ruler.aim_handle_from(right, RulerHandle::Left, target, None);
+        assert!((ruler.angle_deg - 0.0).abs() < 1e-9);
+        assert!((ruler.length_cm - 12.0).abs() < 1e-9);
+        approx(ruler.origin_pt, target);
+        approx(ruler.handle(RulerHandle::Left), target);
+        approx(ruler.handle(RulerHandle::Right), right);
+
+        // Rotate the left handle around the fixed right end.
+        let radians = 30.0_f64.to_radians();
+        let distance = cm_to_pt(10.0);
+        let target = Point::new(
+            right.x - radians.cos() * distance,
+            right.y + radians.sin() * distance,
+        );
+        ruler.aim_handle_from(right, RulerHandle::Left, target, None);
+        assert!((ruler.angle_deg - 30.0).abs() < 1e-9);
+        assert!((ruler.length_cm - 10.0).abs() < 1e-9);
+        approx(ruler.handle(RulerHandle::Left), target);
+        approx(ruler.handle(RulerHandle::Right), right);
+    }
+
+    #[test]
+    fn both_end_knobs_are_hit_testable() {
+        let ruler = RulerState {
+            visible: true,
+            origin_pt: Point::new(50.0, 100.0),
+            ..RulerState::default()
+        };
+        assert_eq!(
+            ruler.hit_test_handle(ruler.handle(RulerHandle::Left), 1.0),
+            Some(RulerHandle::Left)
+        );
+        assert_eq!(
+            ruler.hit_test_handle(ruler.handle(RulerHandle::Right), 1.0),
+            Some(RulerHandle::Right)
+        );
+    }
+
+    #[test]
     fn paint_pill_clears_path_before_later_arcs() {
         let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 500, 220).unwrap();
         {
@@ -694,7 +799,7 @@ mod tests {
     }
 
     #[test]
-    fn overlay_bounds_cover_the_triangle_and_knob() {
+    fn overlay_bounds_cover_the_triangle_and_knobs() {
         let mut ruler = RulerState {
             visible: true,
             origin_pt: Point::new(120.0, 90.0),
@@ -718,12 +823,14 @@ mod tests {
                     "triangle corner {corner:?} outside {bounds:?} at {angle}°"
                 );
             }
-            let knob = viewport.doc_to_px(ruler.rotate_handle());
-            let knob_rim = Point::new(knob.x + 7.0, knob.y + 7.0);
-            assert!(
-                bounds.contains_point(knob_rim, 1e-9),
-                "knob {knob_rim:?} outside {bounds:?} at {angle}°"
-            );
+            for side in [RulerHandle::Left, RulerHandle::Right] {
+                let knob = viewport.doc_to_px(ruler.handle(side));
+                let knob_rim = Point::new(knob.x + 7.0, knob.y + 7.0);
+                assert!(
+                    bounds.contains_point(knob_rim, 1e-9),
+                    "{side:?} knob {knob_rim:?} outside {bounds:?} at {angle}°"
+                );
+            }
         }
     }
 

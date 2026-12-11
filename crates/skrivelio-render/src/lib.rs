@@ -32,7 +32,8 @@ pub use page_cache::{
 };
 pub use pdf_worker::{PdfBackgroundWorker, PdfRenderKey, PdfRenderRequest, PdfRenderResult};
 pub use ruler::{
-    cm_to_pt, paint_measurement_hud, paint_ruler, pt_to_cm, RulerState, DEFAULT_RULER_LENGTH_CM,
+    cm_to_pt, paint_measurement_hud, paint_ruler, pt_to_cm, RulerHandle, RulerState,
+    DEFAULT_RULER_LENGTH_CM,
 };
 pub use selection_overlay::{
     overlay_handles, paint_draft_object, paint_draft_object_with_filter, paint_marquee,

@@ -3,7 +3,7 @@
 A fast Linux desktop technical-document & math editor written in Rust (GTK 4.14, Cairo, Pango, MathJax v3, PDFium, Krilla).
 
 - **Canvas-native rich text & inline LaTeX math** (baseline-aligned via Pango `AttrShape` + MathJax v3 SVG)
-- **Vector drawing & precision tools**: Pen (Chaikin + RDP smoothing), Line, Arrow, Rect, Ellipse, Equation Tables, Images (file/clipboard/drag-and-drop/crop), on-canvas calibrated **Geodreieck / set square (`G`)** with sticky edge snapping, a draw-from-zero protractor mode, live `cm`/`°` HUD and a drag-to-resize knob, `5 mm` **Graph-Paper Grid (`Shift+G`)**, Smart **Box Select (`B`)**, Object Lock, and customizable Keybinds
+- **Vector drawing & precision tools**: Pen (Chaikin + RDP smoothing), Line, Arrow, Rect, Ellipse, Equation Tables, Images (file/clipboard/drag-and-drop/crop), on-canvas calibrated **Geodreieck / set square (`G`)** with sticky edge snapping, a draw-from-zero protractor mode, live `cm`/`°` HUD and two drag-to-rotate/resize knobs, `5 mm` **Graph-Paper Grid (`Shift+G`)**, Smart **Box Select (`B`)**, Object Lock, and customizable Keybinds
 - **Non-rasterizing PDF annotation & export**: imports multi-page PDFs untouched as background layers, supports page extension (`FR-DOC-13`), and exports crisp vector PDFs preserving source `MediaBox`/`CropBox`/`/Rotate`/`/Annots`
 - **Safe persistence**: atomic `.skrivelio` ZIP archives (with legacy `.techdoc` open support), `.bak` backups, 30 s autosave + crash recovery, and Recent Documents
 

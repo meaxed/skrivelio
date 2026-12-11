@@ -19,7 +19,7 @@ use skrivelio_core::Project;
 use skrivelio_math::MathClient;
 use skrivelio_render::{
     clamp_pan, zoom_bucket_for, BackgroundLayer, PageCache, PageLayout, PdfBackgroundWorker,
-    PdfRenderKey, PdfRenderRequest, ViewportTransform,
+    PdfRenderKey, PdfRenderRequest, RulerHandle, ViewportTransform,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -80,10 +80,10 @@ pub struct Chrome {
     pub tool_buttons: Vec<(ToolKind, gtk4::ToggleButton)>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum RulerDragMode {
     Move,
-    RotateResize,
+    RotateResize { side: RulerHandle, anchor: Point },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -767,8 +767,9 @@ impl Canvas {
                     drag.start_origin.y + (doc.y - drag.start_doc.y),
                 );
             }
-            RulerDragMode::RotateResize => {
-                self.ruler.aim_handle(doc, shift.then_some(5.0));
+            RulerDragMode::RotateResize { side, anchor } => {
+                self.ruler
+                    .aim_handle_from(anchor, side, doc, shift.then_some(5.0));
             }
         }
         self.area.queue_draw();
@@ -2282,9 +2283,14 @@ fn begin_primary(
         let doc = canvas.viewport.px_to_doc(canvas.pointer);
         let draw_mode = ruler_draw_mode(&canvas.ruler, canvas.editor.active_tool, doc, zoom);
         if canvas.ruler.visible {
-            if canvas.ruler.hit_test_rotate_handle(doc, zoom) {
+            if let Some(side) = canvas.ruler.hit_test_handle(doc, zoom) {
+                // Keep the opposite end fixed while the dragged knob rotates/resizes.
+                let anchor = match side {
+                    RulerHandle::Left => canvas.ruler.rotate_handle(),
+                    RulerHandle::Right => canvas.ruler.origin_pt,
+                };
                 canvas.ruler_drag = Some(RulerDrag {
-                    mode: RulerDragMode::RotateResize,
+                    mode: RulerDragMode::RotateResize { side, anchor },
                     start_doc: doc,
                     start_origin: canvas.ruler.origin_pt,
                 });
