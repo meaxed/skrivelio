@@ -95,7 +95,9 @@ fn build_ui(app: &gtk4::Application, initial: Option<PathBuf>) {
     let fit_button = gtk4::Button::with_label("Fit");
     fit_button.set_tooltip_text(Some("Fit the document width into the window"));
     let ruler_button = gtk4::ToggleButton::with_label("Ruler");
-    ruler_button.set_tooltip_text(Some("Toggle Precision Ruler (G)"));
+    ruler_button.set_tooltip_text(Some(
+        "Toggle precision set square (G) — drag the knob to rotate and resize",
+    ));
     let grid_button = gtk4::ToggleButton::with_label("Grid");
     grid_button.set_tooltip_text(Some("Toggle 5 mm graph-paper grid (Shift+G)"));
 
@@ -274,13 +276,13 @@ fn build_ui(app: &gtk4::Application, initial: Option<PathBuf>) {
 
     let ruler_angle = gtk4::SpinButton::with_range(-360.0, 360.0, 1.0);
     ruler_angle.set_digits(1);
-    ruler_angle.set_tooltip_text(Some("Ruler angle in degrees"));
+    ruler_angle.set_tooltip_text(Some("Set-square angle in degrees"));
     let ruler_snap = gtk4::ToggleButton::with_label("Snap");
     ruler_snap.set_active(true);
-    ruler_snap.set_tooltip_text(Some("Snap drawing/endpoints to the ruler edge"));
+    ruler_snap.set_tooltip_text(Some("Snap drawing/endpoints to the set-square hypotenuse"));
     let ruler_hide = gtk4::Button::with_label("Hide");
     let ruler_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-    ruler_bar.append(&gtk4::Label::new(Some("Ruler angle (°)")));
+    ruler_bar.append(&gtk4::Label::new(Some("Set-square angle (°)")));
     ruler_bar.append(&ruler_angle);
     for (label, value) in [
         ("0°", 0.0),

@@ -70,7 +70,7 @@ pub enum ActionId {
     ToolEllipse,
     /// Equation table tool.
     ToolEqTable,
-    /// Show/hide the precision ruler.
+    /// Show/hide the precision set square.
     ToggleRuler,
     /// New document.
     FileNew,
@@ -238,7 +238,7 @@ impl ActionId {
             ActionId::ToolRect => "Rectangle",
             ActionId::ToolEllipse => "Ellipse",
             ActionId::ToolEqTable => "Equation Table",
-            ActionId::ToggleRuler => "Toggle Ruler",
+            ActionId::ToggleRuler => "Toggle Set Square",
             ActionId::FileNew => "New Document",
             ActionId::FileOpen => "Open Document",
             ActionId::FileSave => "Save",

@@ -1,17 +1,31 @@
-//! Ephemeral precision ruler / set-square and measurement HUD overlays.
+//! Ephemeral precision set square (Geodreieck) and measurement HUD overlays.
 //!
-//! Ruler coordinates are document points in the same top-left, y-down space as the canvas. Angles
-//! use the engineering convention `0° = right`, `+90° = up`, `270°/-90° = down`. The ruler is never
-//! persisted or exported.
+//! The set square is an isosceles right triangle whose hypotenuse is the measuring edge. Ruler
+//! coordinates are document points in the same top-left, y-down space as the canvas. Angles use
+//! the engineering convention `0° = right`, `+90° = up`, `270°/-90° = down`. The set square is
+//! never persisted or exported.
 
 use crate::viewport::ViewportTransform;
-use skrivelio_core::geometry::Point;
+use skrivelio_core::geometry::{Point, Rect};
 use skrivelio_core::units::mm_to_pt;
 
-/// Ruler body thickness in points.
-pub const RULER_THICKNESS_PT: f64 = 38.0;
-/// Default ruler length in centimetres.
+/// Default set-square hypotenuse length in centimetres.
 pub const DEFAULT_RULER_LENGTH_CM: f64 = 18.0;
+/// Smallest allowed hypotenuse length in centimetres.
+const MIN_RULER_LENGTH_CM: f64 = 10.0;
+/// Largest allowed hypotenuse length in centimetres.
+const MAX_RULER_LENGTH_CM: f64 = 60.0;
+
+/// Padding around the triangle for the protractor labels, guide lines and rotate handle.
+const RULER_OVERLAY_PADDING_PX: f64 = 48.0;
+/// Protractor radius as a fraction of the hypotenuse length.
+const PROTRACTOR_RADIUS_RATIO: f64 = 0.30;
+/// Depth of the protractor centre below the hypotenuse as a fraction of its length.
+const PROTRACTOR_INSET_RATIO: f64 = 0.055;
+/// Radial inset of the inner degree-label row from the arc as a fraction of its length.
+const PROTRACTOR_LABEL_INSET_RATIO: f64 = 0.080;
+/// Radial offset of the outer degree-label row from the arc as a fraction of the hypotenuse.
+const PROTRACTOR_LABEL_OUTSET_RATIO: f64 = 0.030;
 
 /// Convert centimetres to document points.
 #[must_use]
@@ -25,16 +39,16 @@ pub fn pt_to_cm(pt: f64) -> f64 {
     pt / mm_to_pt(10.0)
 }
 
-/// Ephemeral UI state for the on-canvas ruler.
+/// Ephemeral UI state for the on-canvas set square.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RulerState {
-    /// Whether the ruler is shown.
+    /// Whether the set square is shown.
     pub visible: bool,
-    /// Start of the `0 cm` mark in document points.
+    /// Start of the `0 cm` mark (hypotenuse start) in document points.
     pub origin_pt: Point,
-    /// Ruler angle in degrees (`0` right, `+90` up).
+    /// Set-square angle in degrees (`0` right, `+90` up).
     pub angle_deg: f64,
-    /// Ruler length in centimetres.
+    /// Hypotenuse length in centimetres.
     pub length_cm: f64,
     /// Whether edge snapping is enabled.
     pub snap_enabled: bool,
@@ -53,10 +67,67 @@ impl Default for RulerState {
 }
 
 impl RulerState {
-    /// Ruler length in points.
+    /// Hypotenuse length in points.
     #[must_use]
     pub fn length_pt(&self) -> f64 {
-        cm_to_pt(self.length_cm.max(0.1))
+        let length_cm = if self.length_cm.is_finite() {
+            self.length_cm
+        } else {
+            DEFAULT_RULER_LENGTH_CM
+        };
+        cm_to_pt(length_cm.clamp(MIN_RULER_LENGTH_CM, MAX_RULER_LENGTH_CM))
+    }
+
+    /// Set the hypotenuse length, clamped to the supported range.
+    pub fn set_length_cm(&mut self, length_cm: f64) {
+        if length_cm.is_finite() {
+            self.length_cm = length_cm.clamp(MIN_RULER_LENGTH_CM, MAX_RULER_LENGTH_CM);
+        }
+    }
+
+    /// Radius of the protractor semicircle in points; scales with the hypotenuse.
+    #[must_use]
+    pub fn protractor_radius_pt(&self) -> f64 {
+        self.length_pt() * PROTRACTOR_RADIUS_RATIO
+    }
+
+    /// Move the set square so the triangle centroid sits on `center_pt`.
+    pub fn center_on(&mut self, center_pt: Point) {
+        let edge = self.edge_dir();
+        let normal = self.body_normal();
+        let half = self.length_pt() / 2.0;
+        self.origin_pt = Point::new(
+            center_pt.x - edge.x * half - normal.x * half / 3.0,
+            center_pt.y - edge.y * half - normal.y * half / 3.0,
+        );
+    }
+
+    /// Aim the far knob at `doc_pt`, updating both the angle and the hypotenuse length.
+    ///
+    /// The direction to the point sets the rotation; its distance from the origin sets the size,
+    /// so dragging the knob towards or away from the start resizes the set square. When
+    /// `angle_snap_deg` is set, the angle is quantized to that increment.
+    pub fn aim_handle(&mut self, doc_pt: Point, angle_snap_deg: Option<f64>) {
+        let dx = doc_pt.x - self.origin_pt.x;
+        let dy = doc_pt.y - self.origin_pt.y;
+        let mut angle = (-dy).atan2(dx).to_degrees();
+        if let Some(step) = angle_snap_deg.filter(|step| *step > 0.0) {
+            angle = (angle / step).round() * step;
+        }
+        self.set_angle(angle);
+        self.set_length_cm(pt_to_cm(dx.hypot(dy)));
+    }
+
+    /// Right-angle corner (back apex) of the triangle in document points.
+    #[must_use]
+    pub fn apex(&self) -> Point {
+        let edge = self.edge_dir();
+        let normal = self.body_normal();
+        let half = self.length_pt() / 2.0;
+        Point::new(
+            self.origin_pt.x + edge.x * half + normal.x * half,
+            self.origin_pt.y + edge.y * half + normal.y * half,
+        )
     }
 
     /// Unit vector along the straightedge in document coordinates.
@@ -66,33 +137,34 @@ impl RulerState {
         Point::new(radians.cos(), -radians.sin())
     }
 
-    /// Unit vector into the ruler body in document coordinates.
+    /// Unit vector into the triangle body in document coordinates.
     #[must_use]
     pub fn body_normal(&self) -> Point {
         let radians = self.angle_deg.to_radians();
         Point::new(radians.sin(), radians.cos())
     }
 
-    /// Centre of the circular rotate handle at the far end.
+    /// Centre of the circular rotate handle on the front edge at the far end.
     #[must_use]
     pub fn rotate_handle(&self) -> Point {
         let edge = self.edge_dir();
-        let normal = self.body_normal();
         let length = self.length_pt();
         Point::new(
-            self.origin_pt.x + edge.x * length + normal.x * RULER_THICKNESS_PT / 2.0,
-            self.origin_pt.y + edge.y * length + normal.y * RULER_THICKNESS_PT / 2.0,
+            self.origin_pt.x + edge.x * length,
+            self.origin_pt.y + edge.y * length,
         )
     }
 
-    /// Hit-test the ruler body.
+    /// Hit-test the triangular set-square body.
     #[must_use]
     pub fn hit_test_body(&self, doc_pt: Point, tol_pt: f64) -> bool {
         let (along, normal) = self.edge_coords(doc_pt);
+        let length = self.length_pt();
         along >= -tol_pt
-            && along <= self.length_pt() + tol_pt
+            && along <= length + tol_pt
             && normal >= -tol_pt
-            && normal <= RULER_THICKNESS_PT + tol_pt
+            && normal <= along + tol_pt
+            && normal <= length - along + tol_pt
     }
 
     /// Hit-test the rotate handle (screen-constant radius at `zoom`).
@@ -101,6 +173,27 @@ impl RulerState {
         let handle = self.rotate_handle();
         let radius = 10.0 / zoom.max(1e-6);
         (doc_pt.x - handle.x).hypot(doc_pt.y - handle.y) <= radius
+    }
+
+    /// Screen-space bounds of everything painted by [`paint_ruler`] in this viewport.
+    ///
+    /// Canvas backends append Cairo nodes that are clipped to their bounds, so this must cover the
+    /// full triangle, protractor and its labels, guide lines and rotate handle. Padding only the
+    /// hypotenuse would cut the body off at the overlay edge and make the set square look like it
+    /// is sliding behind a white bar.
+    #[must_use]
+    pub fn screen_bounds(&self, viewport: &ViewportTransform) -> Rect {
+        let zoom = viewport.zoom.max(1e-6);
+        let origin = viewport.doc_to_px(self.origin_pt);
+        let edge = self.edge_dir();
+        let length_px = self.length_pt() * zoom;
+        let far = Point::new(origin.x + edge.x * length_px, origin.y + edge.y * length_px);
+        let apex = viewport.doc_to_px(self.apex());
+        let min_x = origin.x.min(far.x).min(apex.x) - RULER_OVERLAY_PADDING_PX;
+        let min_y = origin.y.min(far.y).min(apex.y) - RULER_OVERLAY_PADDING_PX;
+        let max_x = origin.x.max(far.x).max(apex.x) + RULER_OVERLAY_PADDING_PX;
+        let max_y = origin.y.max(far.y).max(apex.y) + RULER_OVERLAY_PADDING_PX;
+        Rect::new(min_x, min_y, max_x - min_x, max_y - min_y)
     }
 
     /// Project a point onto the straightedge and optionally quantize to the nearest millimetre.
@@ -129,7 +222,7 @@ impl RulerState {
         ))
     }
 
-    /// Rotate the ruler, normalizing into `0..360`.
+    /// Rotate the set square, normalizing into `0..360`.
     pub fn set_angle(&mut self, angle_deg: f64) {
         self.angle_deg = angle_deg.rem_euclid(360.0);
     }
@@ -148,7 +241,7 @@ fn setup_text(cr: &cairo::Context, size: f64) {
     cr.set_font_size(size);
 }
 
-/// Paint the translucent ruler, ticks, protractor and rotate handle.
+/// Paint the translucent set square, scale, protractor and rotate handle.
 pub fn paint_ruler(cr: &cairo::Context, viewport: &ViewportTransform, ruler: &RulerState) {
     if !ruler.visible {
         return;
@@ -160,25 +253,17 @@ pub fn paint_ruler(cr: &cairo::Context, viewport: &ViewportTransform, ruler: &Ru
     let edge_px = Point::new(edge.x, edge.y);
     let normal_px = Point::new(normal.x, normal.y);
     let length_px = ruler.length_pt() * zoom;
-    let thickness_px = RULER_THICKNESS_PT * zoom;
+    let half = length_px / 2.0;
     let far = Point::new(
         origin.x + edge_px.x * length_px,
         origin.y + edge_px.y * length_px,
     );
-    let far_body = Point::new(
-        far.x + normal_px.x * thickness_px,
-        far.y + normal_px.y * thickness_px,
-    );
-    let origin_body = Point::new(
-        origin.x + normal_px.x * thickness_px,
-        origin.y + normal_px.y * thickness_px,
-    );
+    let apex = viewport.doc_to_px(ruler.apex());
 
     let _ = cr.save();
     cr.move_to(origin.x, origin.y);
     cr.line_to(far.x, far.y);
-    cr.line_to(far_body.x, far_body.y);
-    cr.line_to(origin_body.x, origin_body.y);
+    cr.line_to(apex.x, apex.y);
     cr.close_path();
     cr.set_source_rgba(0.48, 0.72, 0.98, 0.18);
     let _ = cr.fill_preserve();
@@ -231,30 +316,93 @@ pub fn paint_ruler(cr: &cairo::Context, viewport: &ViewportTransform, ruler: &Ru
         }
     }
 
-    // Protractor arc and angle pill at the origin.
-    cr.set_source_rgba(0.12, 0.35, 0.65, 0.7);
+    // Protractor semicircle centred on the hypotenuse, curving towards the apex.
+    let midpoint = Point::new(origin.x + edge_px.x * half, origin.y + edge_px.y * half);
+    let inset = length_px * PROTRACTOR_INSET_RATIO;
+    let center = Point::new(
+        midpoint.x + normal_px.x * inset,
+        midpoint.y + normal_px.y * inset,
+    );
+    let radius = ruler.protractor_radius_pt() * zoom;
+    let reach = half - inset;
+    let label_size = (length_px * 0.016).clamp(5.5, 11.0);
+    let minor_tick = (length_px * 0.009).clamp(2.5, 8.0);
+    let major_tick = (length_px * 0.018).clamp(5.0, 16.0);
+    let outer_label_radius = radius - length_px * PROTRACTOR_LABEL_OUTSET_RATIO;
+    let inner_label_radius = radius - length_px * PROTRACTOR_LABEL_INSET_RATIO;
+    let _ = cr.save();
+    cr.translate(center.x, center.y);
+    cr.rotate(-ruler.angle_deg.to_radians());
+
+    // Typical Geodreieck guide lines for 45°, 90° and 135°, ending on the two legs and apex.
+    cr.new_path();
+    cr.set_source_rgba(0.12, 0.35, 0.65, 0.38);
+    cr.set_line_width(0.9);
+    for (x, y) in [
+        (reach / 2.0, reach / 2.0),
+        (0.0, reach),
+        (-reach / 2.0, reach / 2.0),
+    ] {
+        cr.move_to(0.0, 0.0);
+        cr.line_to(x, y);
+    }
+    let _ = cr.stroke();
+
+    // Flat diameter of the protractor semicircle, inset from the measuring edge.
+    cr.new_path();
+    cr.set_source_rgba(0.12, 0.35, 0.65, 0.45);
+    cr.set_line_width(0.8);
+    cr.move_to(-radius, 0.0);
+    cr.line_to(radius, 0.0);
+    let _ = cr.stroke();
+
+    cr.new_path();
+    cr.set_source_rgba(0.12, 0.35, 0.65, 0.75);
     cr.set_line_width(1.0);
-    cr.arc(origin.x, origin.y, 22.0, 0.0, std::f64::consts::TAU);
+    cr.arc(0.0, 0.0, radius, 0.0, std::f64::consts::PI);
     let _ = cr.stroke();
-    cr.move_to(origin.x - 28.0, origin.y);
-    cr.line_to(origin.x + 28.0, origin.y);
-    cr.move_to(origin.x, origin.y - 28.0);
-    cr.line_to(origin.x, origin.y + 28.0);
-    let _ = cr.stroke();
+    for step in 0..=36 {
+        let radians = (step as f64 * 5.0).to_radians();
+        let major = step % 2 == 0;
+        let tick = if major { major_tick } else { minor_tick };
+        let (sin, cos) = radians.sin_cos();
+        cr.move_to(cos * radius, sin * radius);
+        cr.line_to(cos * (radius - tick), sin * (radius - tick));
+        cr.set_source_rgba(0.08, 0.24, 0.46, 0.8);
+        cr.set_line_width(if major { 1.0 } else { 0.65 });
+        let _ = cr.stroke();
+    }
 
-    let pill = format!("{:.1}°", ruler.angle_deg);
-    let pill_anchor = Point::new(
-        origin.x + normal_px.x * (thickness_px + 20.0),
-        origin.y + normal_px.y * (thickness_px + 20.0),
-    );
-    paint_pill(
-        cr,
-        pill_anchor,
-        &pill,
-        (0.08, 0.16, 0.26, 0.90),
-        (0.95, 0.97, 1.0),
-    );
+    // Two reversed scales, like a real Geodreieck: 10..170 and 170..10.
+    setup_text(cr, label_size);
+    cr.set_source_rgba(0.07, 0.2, 0.4, 0.9);
+    for step in 1..18 {
+        let degrees = step * 10;
+        let radians = (degrees as f64).to_radians();
+        let (sin, cos) = radians.sin_cos();
+        let rotation = radians - std::f64::consts::FRAC_PI_2;
+        let forward = degrees.to_string();
+        let reverse = (180 - degrees).to_string();
+        paint_rotated_centered_text(
+            cr,
+            Point::new(cos * outer_label_radius, sin * outer_label_radius),
+            rotation,
+            &forward,
+        );
+        // At 90° both scales coincide, so print the value only once.
+        if degrees != 90 {
+            paint_rotated_centered_text(
+                cr,
+                Point::new(cos * inner_label_radius, sin * inner_label_radius),
+                rotation,
+                &reverse,
+            );
+        }
+    }
+    let _ = cr.restore();
 
+    // Reset the path before the arc so it cannot be connected to earlier geometry.
+    cr.new_path();
     let handle = viewport.doc_to_px(ruler.rotate_handle());
     cr.arc(handle.x, handle.y, 7.0, 0.0, std::f64::consts::TAU);
     cr.set_source_rgb(1.0, 1.0, 1.0);
@@ -301,6 +449,24 @@ fn paint_pill(
     cr.set_source_rgb(foreground.0, foreground.1, foreground.2);
     cr.move_to(x + padding_x, y + padding_y - extents.y_bearing());
     let _ = cr.show_text(label);
+    // Text leaves a current point behind; clear it so later arcs do not connect back to the pill.
+    cr.new_path();
+    let _ = cr.restore();
+}
+
+fn paint_rotated_centered_text(cr: &cairo::Context, center: Point, rotation: f64, text: &str) {
+    let Ok(extents) = cr.text_extents(text) else {
+        return;
+    };
+    let _ = cr.save();
+    cr.translate(center.x, center.y);
+    cr.rotate(rotation);
+    cr.move_to(
+        -extents.width() / 2.0 - extents.x_bearing(),
+        -extents.height() / 2.0 - extents.y_bearing(),
+    );
+    let _ = cr.show_text(text);
+    cr.new_path();
     let _ = cr.restore();
 }
 
@@ -362,6 +528,105 @@ mod tests {
     }
 
     #[test]
+    fn rotate_handle_stays_on_the_front_edge() {
+        let mut ruler = RulerState {
+            visible: true,
+            origin_pt: Point::new(40.0, 80.0),
+            ..RulerState::default()
+        };
+        for angle in [0.0, 30.0, 90.0, 217.0] {
+            ruler.set_angle(angle);
+            let edge = ruler.edge_dir();
+            let expected = Point::new(
+                ruler.origin_pt.x + edge.x * ruler.length_pt(),
+                ruler.origin_pt.y + edge.y * ruler.length_pt(),
+            );
+            approx(ruler.rotate_handle(), expected);
+        }
+    }
+
+    #[test]
+    fn length_clamps_to_supported_range_and_sets_knob_distance() {
+        let mut ruler = RulerState::default();
+        ruler.set_length_cm(10.0);
+        assert!((ruler.length_cm - 10.0).abs() < 1e-9);
+        ruler.set_length_cm(0.0);
+        assert!((ruler.length_cm - MIN_RULER_LENGTH_CM).abs() < 1e-9);
+        ruler.set_length_cm(1_000.0);
+        assert!((ruler.length_cm - MAX_RULER_LENGTH_CM).abs() < 1e-9);
+        let edge = ruler.edge_dir();
+        let handle = ruler.rotate_handle();
+        let distance = (handle.x - ruler.origin_pt.x).hypot(handle.y - ruler.origin_pt.y);
+        assert!((distance - ruler.length_pt()).abs() < 1e-9);
+        assert!((edge.x - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn aiming_the_knob_sets_angle_and_size_from_origin_distance() {
+        let mut ruler = RulerState {
+            visible: true,
+            origin_pt: Point::new(100.0, 120.0),
+            ..RulerState::default()
+        };
+        let distance = cm_to_pt(12.5);
+        let radians = 30.0_f64.to_radians();
+        let target = Point::new(
+            ruler.origin_pt.x + radians.cos() * distance,
+            ruler.origin_pt.y - radians.sin() * distance,
+        );
+        ruler.aim_handle(target, None);
+        assert!((ruler.angle_deg - 30.0).abs() < 1e-9);
+        assert!((ruler.length_cm - 12.5).abs() < 1e-9);
+        let handle = ruler.rotate_handle();
+        assert!((handle.x - target.x).abs() < 1e-6 && (handle.y - target.y).abs() < 1e-6);
+
+        ruler.aim_handle(target, Some(5.0));
+        assert!((ruler.angle_deg - 30.0).abs() < 1e-9);
+        assert!((ruler.length_cm - 12.5).abs() < 1e-9);
+
+        // Dragging close to the origin clamps to the minimum size.
+        let near = Point::new(ruler.origin_pt.x + cm_to_pt(1.0), ruler.origin_pt.y);
+        ruler.aim_handle(near, None);
+        assert!((ruler.length_cm - MIN_RULER_LENGTH_CM).abs() < 1e-9);
+    }
+
+    #[test]
+    fn paint_pill_clears_path_before_later_arcs() {
+        let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 500, 220).unwrap();
+        {
+            let cr = cairo::Context::new(&surface).unwrap();
+            cr.set_source_rgb(1.0, 1.0, 1.0);
+            cr.paint().unwrap();
+            paint_pill(
+                &cr,
+                Point::new(40.0, 40.0),
+                "0.0°",
+                (0.08, 0.16, 0.26, 0.90),
+                (0.95, 0.97, 1.0),
+            );
+            // Before the path reset in paint_pill, this arc was joined to the text baseline and
+            // stroked a long diagonal line across the empty area.
+            cr.new_path();
+            cr.arc(400.0, 150.0, 7.0, 0.0, std::f64::consts::TAU);
+            cr.set_source_rgba(0.12, 0.35, 0.65, 1.0);
+            let _ = cr.stroke();
+            surface.flush();
+        }
+        let stride = surface.stride() as usize;
+        let data = surface.data().unwrap();
+        for y in 80..130 {
+            for x in 120..320 {
+                let offset = y * stride + x * 4;
+                let pixel = &data[offset..offset + 4];
+                assert!(
+                    pixel[0] > 245 && pixel[1] > 245 && pixel[2] > 245,
+                    "stray connector pixel at ({x}, {y}): {pixel:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn snapping_projects_and_quantizes_to_millimetres() {
         let mut ruler = RulerState {
             visible: true,
@@ -391,17 +656,64 @@ mod tests {
     }
 
     #[test]
+    fn overlay_bounds_cover_the_triangle_and_knob() {
+        let mut ruler = RulerState {
+            visible: true,
+            origin_pt: Point::new(120.0, 90.0),
+            ..RulerState::default()
+        };
+        let viewport = ViewportTransform::new(1.4, Point::new(31.0, -17.0), 1.0);
+        for angle in [0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0] {
+            ruler.set_angle(angle);
+            let bounds = ruler.screen_bounds(&viewport);
+            let origin = viewport.doc_to_px(ruler.origin_pt);
+            let edge = ruler.edge_dir();
+            let half = ruler.length_pt() * viewport.zoom / 2.0;
+            let far = Point::new(
+                origin.x + edge.x * half * 2.0,
+                origin.y + edge.y * half * 2.0,
+            );
+            let apex = viewport.doc_to_px(ruler.apex());
+            for corner in [origin, far, apex] {
+                assert!(
+                    bounds.contains_point(corner, 1e-9),
+                    "triangle corner {corner:?} outside {bounds:?} at {angle}°"
+                );
+            }
+            let knob = viewport.doc_to_px(ruler.rotate_handle());
+            let knob_rim = Point::new(knob.x + 7.0, knob.y + 7.0);
+            assert!(
+                bounds.contains_point(knob_rim, 1e-9),
+                "knob {knob_rim:?} outside {bounds:?} at {angle}°"
+            );
+        }
+    }
+
+    #[test]
+    fn protractor_radius_scales_with_the_hypotenuse() {
+        let mut ruler = RulerState::default();
+        ruler.set_length_cm(10.0);
+        let small = ruler.protractor_radius_pt();
+        ruler.set_length_cm(30.0);
+        let large = ruler.protractor_radius_pt();
+        assert!(small > 0.0);
+        assert!((large / small - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn hit_tests_and_non_blank_painting() {
         let ruler = RulerState {
             visible: true,
             origin_pt: Point::new(50.0, 100.0),
             ..RulerState::default()
         };
-        assert!(ruler.hit_test_body(Point::new(60.0, 110.0), 2.0));
+        assert!(ruler.hit_test_body(Point::new(80.0, 120.0), 2.0));
+        assert!(ruler.hit_test_body(Point::new(300.0, 340.0), 2.0));
         assert!(!ruler.hit_test_body(Point::new(60.0, 200.0), 2.0));
+        assert!(!ruler.hit_test_body(Point::new(400.0, 340.0), 2.0));
         assert!(ruler.hit_test_rotate_handle(ruler.rotate_handle(), 1.0));
 
-        let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 800, 600).unwrap();
+        let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 800, 700).unwrap();
         {
             let cr = cairo::Context::new(&surface).unwrap();
             cr.set_source_rgb(1.0, 1.0, 1.0);
@@ -412,6 +724,12 @@ mod tests {
             surface.flush();
         }
         let data = surface.data().unwrap();
-        assert!(data.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0));
+        assert!(
+            data.as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[0] < 240 || pixel[1] < 240 || pixel[2] < 240),
+            "the set square must paint visible pixels"
+        );
     }
 }

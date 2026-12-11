@@ -79,7 +79,7 @@ pub struct Chrome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RulerDragMode {
     Move,
-    Rotate,
+    RotateResize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -87,7 +87,6 @@ struct RulerDrag {
     mode: RulerDragMode,
     start_doc: Point,
     start_origin: Point,
-    start_angle: f64,
 }
 
 struct DragSurfaceCache {
@@ -704,17 +703,10 @@ impl Canvas {
                     drag.start_origin.y + (doc.y - drag.start_doc.y),
                 );
             }
-            RulerDragMode::Rotate => {
-                let dx = doc.x - self.ruler.origin_pt.x;
-                let dy = doc.y - self.ruler.origin_pt.y;
-                let mut angle = (-dy).atan2(dx).to_degrees();
-                if shift {
-                    angle = (angle / 5.0).round() * 5.0;
-                }
-                self.ruler.set_angle(angle);
+            RulerDragMode::RotateResize => {
+                self.ruler.aim_handle(doc, shift.then_some(5.0));
             }
         }
-        let _ = drag.start_angle;
         self.area.queue_draw();
         self.refresh_chrome();
     }
@@ -1205,7 +1197,7 @@ pub fn commit_text_edit(state: &Rc<RefCell<Canvas>>) {
     canvas.commit_text_session_inner();
 }
 
-/// Show or hide the precision ruler, centering it the first time it is shown.
+/// Show or hide the precision set square, centering it the first time it is shown.
 pub fn set_ruler_visible(state: &Rc<RefCell<Canvas>>, visible: bool) {
     let mut canvas = state.borrow_mut();
     if visible && !canvas.ruler.visible {
@@ -1214,11 +1206,7 @@ pub fn set_ruler_visible(state: &Rc<RefCell<Canvas>>, visible: bool) {
         let center = canvas
             .viewport
             .px_to_doc(Point::new(width / 2.0, height / 2.0));
-        let edge = canvas.ruler.edge_dir();
-        canvas.ruler.origin_pt = Point::new(
-            center.x - edge.x * canvas.ruler.length_pt() / 2.0,
-            center.y - edge.y * canvas.ruler.length_pt() / 2.0,
-        );
+        canvas.ruler.center_on(center);
     }
     canvas.ruler.visible = visible;
     canvas.ruler_drag = None;
@@ -2193,10 +2181,9 @@ fn begin_primary(
         if canvas.ruler.visible {
             if canvas.ruler.hit_test_rotate_handle(doc, zoom) {
                 canvas.ruler_drag = Some(RulerDrag {
-                    mode: RulerDragMode::Rotate,
+                    mode: RulerDragMode::RotateResize,
                     start_doc: doc,
                     start_origin: canvas.ruler.origin_pt,
-                    start_angle: canvas.ruler.angle_deg,
                 });
                 canvas.tool_pressed = false;
                 canvas.area.queue_draw();
@@ -2212,7 +2199,6 @@ fn begin_primary(
                         mode: RulerDragMode::Move,
                         start_doc: doc,
                         start_origin: canvas.ruler.origin_pt,
-                        start_angle: canvas.ruler.angle_deg,
                     });
                     canvas.tool_pressed = false;
                     canvas.area.queue_draw();
@@ -3267,18 +3253,10 @@ fn snapshot_canvas(
         }
 
         if canvas.ruler.visible {
-            let origin = canvas.viewport.doc_to_px(canvas.ruler.origin_pt);
-            let edge = canvas.ruler.edge_dir();
-            let far = Point::new(
-                origin.x + edge.x * canvas.ruler.length_pt() * zoom,
-                origin.y + edge.y * canvas.ruler.length_pt() * zoom,
-            );
-            let bounds = Rect::new(
-                origin.x.min(far.x) - 32.0,
-                origin.y.min(far.y) - 32.0,
-                (origin.x - far.x).abs() + 64.0,
-                (origin.y - far.y).abs() + 64.0,
-            );
+            // The Cairo node is clipped to its bounds. Use the ruler's own painted extent (body,
+            // protractor, labels, pill and handle) instead of only the straightedge line, or the
+            // lower part of the body is cut off and the page shows through like a white bar.
+            let bounds = canvas.ruler.screen_bounds(&canvas.viewport);
             append_cairo_in(snapshot, bounds, viewport_px, |cr| {
                 skrivelio_render::paint_ruler(cr, &canvas.viewport, &canvas.ruler);
             });
