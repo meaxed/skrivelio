@@ -72,6 +72,8 @@ pub enum ActionId {
     ToolEqTable,
     /// Show/hide the precision set square.
     ToggleRuler,
+    /// One-shot placement of the precision set square by drawing between its end knobs.
+    RulerDraw,
     /// New document.
     FileNew,
     /// Open document.
@@ -142,6 +144,7 @@ impl ActionId {
             ActionId::ToolEllipse => "tool.ellipse",
             ActionId::ToolEqTable => "tool.equation_table",
             ActionId::ToggleRuler => "tool.ruler",
+            ActionId::RulerDraw => "tool.ruler_draw",
             ActionId::FileNew => "file.new",
             ActionId::FileOpen => "file.open",
             ActionId::FileSave => "file.save",
@@ -194,7 +197,8 @@ impl ActionId {
             | ActionId::ToolRect
             | ActionId::ToolEllipse
             | ActionId::ToolEqTable
-            | ActionId::ToggleRuler => Category::Tools,
+            | ActionId::ToggleRuler
+            | ActionId::RulerDraw => Category::Tools,
             ActionId::FileNew
             | ActionId::FileOpen
             | ActionId::FileSave
@@ -239,6 +243,7 @@ impl ActionId {
             ActionId::ToolEllipse => "Ellipse",
             ActionId::ToolEqTable => "Equation Table",
             ActionId::ToggleRuler => "Toggle Set Square",
+            ActionId::RulerDraw => "Draw Set Square Once",
             ActionId::FileNew => "New Document",
             ActionId::FileOpen => "Open Document",
             ActionId::FileSave => "Save",
@@ -283,6 +288,7 @@ impl ActionId {
             ActionId::ToolEllipse => KeyBinding::new("E", false, false, false),
             ActionId::ToolEqTable => KeyBinding::new("Q", false, false, false),
             ActionId::ToggleRuler => KeyBinding::new("G", false, false, false),
+            ActionId::RulerDraw => KeyBinding::new("G", true, false, false),
             ActionId::FileNew => KeyBinding::new("N", true, false, false),
             ActionId::FileOpen => KeyBinding::new("O", true, false, false),
             ActionId::FileSave => KeyBinding::new("S", true, false, false),
@@ -327,6 +333,7 @@ impl ActionId {
             ActionId::ToolEllipse,
             ActionId::ToolEqTable,
             ActionId::ToggleRuler,
+            ActionId::RulerDraw,
             ActionId::FileNew,
             ActionId::FileOpen,
             ActionId::FileSave,
@@ -686,6 +693,13 @@ mod tests {
             seen.push((binding, *action));
         }
         assert_eq!(seen.len(), ActionId::all().len());
+    }
+
+    #[test]
+    fn one_shot_ruler_draw_defaults_to_ctrl_g() {
+        let binding = ActionId::RulerDraw.default_binding();
+        assert!(binding.matches("g", true, false, false));
+        assert!(!binding.matches("g", false, false, false));
     }
 
     #[test]

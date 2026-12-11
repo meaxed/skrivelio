@@ -66,6 +66,7 @@ cargo test --workspace
 | Select / Box Select / Text / Inline Math | `V` / `B` / `T` / `M` |
 | Pen / Line / Arrow / Rect / Ellipse / Eq Table | `P` / `L` / `A` / `R` / `E` / `Q` |
 | Set Square (Geodreieck) / Graph Grid | `G` / `Shift+G` |
+| One-shot Set Square Draw | `Ctrl+G` |
 | Insert Inline Math (in text) | `Ctrl+M` |
 | Insert Image / Crop | `Ctrl+Shift+I` |
 | Lock Selected Object | `Ctrl+Shift+L` |

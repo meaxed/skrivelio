@@ -165,6 +165,27 @@ impl RulerState {
         };
     }
 
+    /// Place the set square from a drag between its two end knobs.
+    ///
+    /// `start_pt` becomes the left knob, the direction to `end_pt` sets the rotation, and the
+    /// distance sets the hypotenuse length. Lengths below the minimum clamp to the minimum size,
+    /// so short drags still orient the ruler at its smallest supported size.
+    pub fn place_from_drag(&mut self, start_pt: Point, end_pt: Point, angle_snap_deg: Option<f64>) {
+        self.visible = true;
+        self.origin_pt = start_pt;
+        let dx = end_pt.x - start_pt.x;
+        let dy = end_pt.y - start_pt.y;
+        let distance = dx.hypot(dy);
+        if distance > 1e-9 {
+            let mut angle = (-dy).atan2(dx).to_degrees();
+            if let Some(step) = angle_snap_deg.filter(|step| *step > 0.0) {
+                angle = (angle / step).round() * step;
+            }
+            self.set_angle(angle);
+        }
+        self.set_length_cm(pt_to_cm(distance));
+    }
+
     /// Right-angle corner (back apex) of the triangle in document points.
     #[must_use]
     pub fn apex(&self) -> Point {
@@ -714,6 +735,36 @@ mod tests {
         assert!((ruler.length_cm - 10.0).abs() < 1e-9);
         approx(ruler.handle(RulerHandle::Left), target);
         approx(ruler.handle(RulerHandle::Right), right);
+    }
+
+    #[test]
+    fn placing_from_a_drag_sets_size_and_rotation_with_a_minimum() {
+        let mut ruler = RulerState::default();
+        let start = Point::new(30.0, 40.0);
+        let radians = 30.0_f64.to_radians();
+        let distance = cm_to_pt(14.0);
+        let end = Point::new(
+            start.x + radians.cos() * distance,
+            start.y - radians.sin() * distance,
+        );
+        ruler.place_from_drag(start, end, None);
+        assert!(ruler.visible);
+        approx(ruler.origin_pt, start);
+        assert!((ruler.angle_deg - 30.0).abs() < 1e-9);
+        assert!((ruler.length_cm - 14.0).abs() < 1e-9);
+
+        // Short drags clamp to the minimum size but still rotate.
+        let short = Point::new(
+            start.x + std::f64::consts::FRAC_PI_2.cos() * cm_to_pt(1.0),
+            start.y - std::f64::consts::FRAC_PI_2.sin() * cm_to_pt(1.0),
+        );
+        ruler.place_from_drag(start, short, None);
+        assert!((ruler.angle_deg - 90.0).abs() < 1e-9);
+        assert!((ruler.length_cm - MIN_RULER_LENGTH_CM).abs() < 1e-9);
+
+        // Long drags clamp to the maximum.
+        ruler.place_from_drag(start, Point::new(start.x + cm_to_pt(100.0), start.y), None);
+        assert!((ruler.length_cm - MAX_RULER_LENGTH_CM).abs() < 1e-9);
     }
 
     #[test]

@@ -103,6 +103,11 @@ struct RulerDrag {
     start_origin: Point,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct RulerPlacement {
+    start_doc: Point,
+}
+
 struct DragSurfaceCache {
     page_id: String,
     scale: f64,
@@ -174,6 +179,8 @@ pub struct Canvas {
     ruler: skrivelio_render::RulerState,
     grid: skrivelio_render::GridState,
     ruler_drag: Option<RulerDrag>,
+    ruler_armed: bool,
+    ruler_placement: Option<RulerPlacement>,
     draw_ruler_mode: DrawRulerMode,
     caret_visible: bool,
     caret_blink_running: bool,
@@ -228,6 +235,8 @@ impl Canvas {
             ruler: skrivelio_render::RulerState::default(),
             grid: skrivelio_render::GridState::default(),
             ruler_drag: None,
+            ruler_armed: false,
+            ruler_placement: None,
             draw_ruler_mode: DrawRulerMode::default(),
             caret_visible: true,
             caret_blink_running: false,
@@ -295,6 +304,8 @@ impl Canvas {
         self.ruler = skrivelio_render::RulerState::default();
         self.grid = skrivelio_render::GridState::default();
         self.ruler_drag = None;
+        self.ruler_armed = false;
+        self.ruler_placement = None;
         self.draw_ruler_mode = DrawRulerMode::default();
         self.caret_visible = true;
         self.caret_blink_running = false;
@@ -549,7 +560,16 @@ impl Canvas {
             .set_title(Some(&format!("Skrivelio — {}{marker}", self.display_name)));
     }
 
+    fn update_ruler_armed_style(&self) {
+        if self.ruler_armed {
+            self.chrome.ruler_toggle.add_css_class("ruler-armed");
+        } else {
+            self.chrome.ruler_toggle.remove_css_class("ruler-armed");
+        }
+    }
+
     fn refresh_chrome(&mut self) {
+        self.update_ruler_armed_style();
         self.chrome
             .zoom_button
             .set_label(&format!("{:.0}%", self.viewport.zoom * 100.0));
@@ -754,6 +774,24 @@ impl Canvas {
             }
             DrawRulerMode::FromOrigin => local,
         }
+    }
+
+    fn update_ruler_placement_inner(&mut self, start_doc: Point, doc: Point, shift: bool) {
+        self.ruler
+            .place_from_drag(start_doc, doc, shift.then_some(5.0));
+        self.area.queue_draw();
+    }
+
+    fn finish_ruler_placement_inner(&mut self) {
+        self.ruler_armed = false;
+        self.ruler_placement = None;
+        self.draw.cancel();
+        self.draw.set_tool(ToolKind::Pen);
+        self.editor.active_tool = ToolKind::Pen;
+        self.draw_ruler_mode = DrawRulerMode::Free;
+        self.tool_pressed = false;
+        self.refresh_chrome();
+        self.area.queue_draw();
     }
 
     fn update_ruler_drag_inner(&mut self, doc: Point, shift: bool) {
@@ -1290,6 +1328,7 @@ pub fn is_gesture_active(state: &Rc<RefCell<Canvas>>) -> bool {
         || canvas.middle_button_down
         || canvas.tool_pressed
         || canvas.ruler_drag.is_some()
+        || canvas.ruler_placement.is_some()
 }
 
 /// Commit an active canvas text-edit session before saving/navigating.
@@ -1321,6 +1360,26 @@ pub fn toggle_ruler(state: &Rc<RefCell<Canvas>>) -> bool {
     let visible = !state.borrow().ruler.visible;
     set_ruler_visible(state, visible);
     visible
+}
+
+/// Arm the one-shot set-square placement gesture, or cancel it when already armed.
+pub fn arm_ruler_draw(state: &Rc<RefCell<Canvas>>) {
+    let mut canvas = state.borrow_mut();
+    if canvas.ruler_armed {
+        canvas.ruler_armed = false;
+        canvas.ruler_placement = None;
+        canvas.refresh_chrome();
+        canvas.area.queue_draw();
+        return;
+    }
+    canvas.draw.cancel();
+    canvas.ruler_drag = None;
+    canvas.ruler_armed = true;
+    canvas.ruler_placement = None;
+    canvas.tool_pressed = false;
+    canvas.draw_ruler_mode = DrawRulerMode::Free;
+    canvas.refresh_chrome();
+    canvas.area.queue_draw();
 }
 
 /// Set the ruler angle in degrees.
@@ -2278,6 +2337,17 @@ fn begin_primary(
             canvas.tool_pressed = false;
             return;
         }
+        if canvas.ruler_armed {
+            let start_doc = canvas.viewport.px_to_doc(canvas.pointer);
+            canvas.ruler_placement = Some(RulerPlacement { start_doc });
+            canvas.ruler.origin_pt = start_doc;
+            canvas.ruler.set_length_cm(0.0);
+            canvas.ruler.visible = true;
+            canvas.tool_pressed = false;
+            canvas.refresh_chrome();
+            canvas.area.queue_draw();
+            return;
+        }
         let shift = event_state.contains(gdk::ModifierType::SHIFT_MASK);
         let zoom = canvas.viewport.zoom;
         let doc = canvas.viewport.px_to_doc(canvas.pointer);
@@ -2561,6 +2631,12 @@ fn update_primary(
         canvas.drag_start_view.y + offset_y,
     );
     canvas.pointer = view;
+    if let Some(placement) = canvas.ruler_placement {
+        let doc = canvas.viewport.px_to_doc(view);
+        let shift = event_state.contains(gdk::ModifierType::SHIFT_MASK);
+        canvas.update_ruler_placement_inner(placement.start_doc, doc, shift);
+        return;
+    }
     if canvas.ruler_drag.is_some() {
         let doc = canvas.viewport.px_to_doc(view);
         let shift = event_state.contains(gdk::ModifierType::SHIFT_MASK);
@@ -2618,6 +2694,13 @@ fn end_primary(state: &Rc<RefCell<Canvas>>, x: f64, y: f64, event_state: gdk::Mo
     canvas.drag_surface = None;
     canvas.cache.clear_excluded_base();
     canvas.pointer = Point::new(x, y);
+    if let Some(placement) = canvas.ruler_placement.take() {
+        let doc = canvas.viewport.px_to_doc(canvas.pointer);
+        let shift = event_state.contains(gdk::ModifierType::SHIFT_MASK);
+        canvas.update_ruler_placement_inner(placement.start_doc, doc, shift);
+        canvas.finish_ruler_placement_inner();
+        return;
+    }
     if canvas.ruler_drag.take().is_some() {
         canvas.area.queue_draw();
         return;
@@ -2706,10 +2789,19 @@ pub fn set_tool(state: &Rc<RefCell<Canvas>>, tool: ToolKind) {
     let mut canvas = state.borrow_mut();
     canvas.drag_surface = None;
     canvas.cache.clear_excluded_base();
+    let was_ruler_armed = canvas.ruler_armed || canvas.ruler_placement.is_some();
+    if was_ruler_armed {
+        canvas.ruler_armed = false;
+        canvas.ruler_placement = None;
+    }
     if canvas.text_session.is_some() {
         canvas.commit_text_session_inner();
     }
     if canvas.editor.active_tool == tool {
+        if was_ruler_armed {
+            canvas.refresh_chrome();
+            canvas.area.queue_draw();
+        }
         return;
     }
     if canvas.select.is_active() {
@@ -3637,6 +3729,14 @@ pub fn escape(state: &Rc<RefCell<Canvas>>) -> bool {
     let mut canvas = state.borrow_mut();
     canvas.drag_surface = None;
     canvas.cache.clear_excluded_base();
+    if canvas.ruler_armed || canvas.ruler_placement.is_some() {
+        canvas.ruler_armed = false;
+        canvas.ruler_placement = None;
+        canvas.tool_pressed = false;
+        canvas.refresh_chrome();
+        canvas.area.queue_draw();
+        return true;
+    }
     if canvas.select.is_active() {
         let Canvas { select, editor, .. } = &mut *canvas;
         select.cancel(editor);

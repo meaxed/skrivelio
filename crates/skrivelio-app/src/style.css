@@ -30,6 +30,13 @@ headerbar button {
   border-radius: 6px;
 }
 
+.ruler-armed {
+  outline-style: dashed;
+  outline-width: 2px;
+  outline-color: #e01b24;
+  outline-offset: 1px;
+}
+
 .subbar {
   min-height: 34px;
   padding: 2px 6px;

@@ -96,7 +96,7 @@ fn build_ui(app: &gtk4::Application, initial: Option<PathBuf>) {
     fit_button.set_tooltip_text(Some("Fit the document width into the window"));
     let ruler_button = gtk4::ToggleButton::with_label("Ruler");
     ruler_button.set_tooltip_text(Some(
-        "Toggle precision set square (G) — drag the knob to rotate and resize",
+        "Toggle precision set square (G) — Ctrl+G places it once; drag a knob to rotate and resize",
     ));
     let grid_button = gtk4::ToggleButton::with_label("Grid");
     grid_button.set_tooltip_text(Some("Toggle 5 mm graph-paper grid (Shift+G)"));
@@ -761,6 +761,7 @@ fn build_ui(app: &gtk4::Application, initial: Option<PathBuf>) {
                             ruler_button.set_active(visible);
                         }
                     }
+                    ActionId::RulerDraw => canvas::arm_ruler_draw(&state),
                     ActionId::FileNew => new_document_flow(&window, &state),
                     ActionId::FileOpen => open_dialog(&window, &state),
                     ActionId::FileSave => save_flow(&window, &state, shift, None),
