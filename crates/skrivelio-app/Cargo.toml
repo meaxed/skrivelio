@@ -1,0 +1,29 @@
+[package]
+name = "skrivelio-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "GTK4 desktop shell for Skrivelio: vector canvas, viewport and PDF background."
+
+[[bin]]
+name = "skrivelio"
+path = "src/main.rs"
+
+[dependencies]
+skrivelio-core = { path = "../skrivelio-core" }
+skrivelio-math = { path = "../skrivelio-math" }
+skrivelio-pdf = { path = "../skrivelio-pdf" }
+skrivelio-render = { path = "../skrivelio-render" }
+gtk4.workspace = true
+cairo-rs.workspace = true
+pango.workspace = true
+pangocairo.workspace = true
+anyhow.workspace = true
+image.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+lopdf.workspace = true

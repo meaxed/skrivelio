@@ -1,0 +1,20 @@
+[package]
+name = "skrivelio-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Cairo/Pango vector canvas painter, page cache and PDF background worker for Skrivelio."
+
+[dependencies]
+skrivelio-core = { path = "../skrivelio-core" }
+skrivelio-math = { path = "../skrivelio-math" }
+skrivelio-pdf = { path = "../skrivelio-pdf" }
+cairo-rs.workspace = true
+pango.workspace = true
+pangocairo.workspace = true
+image = { workspace = true, features = ["png", "jpeg", "webp", "bmp", "gif"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

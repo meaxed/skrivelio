@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Skrivelio
+GenericName=Technical document and math editor
+Comment=Edit technical documents, vector graphics, images and equations
+Exec=skrivelio %F
+TryExec=skrivelio
+Icon=skrivelio
+Terminal=false
+Categories=Office;Graphics;Science;
+MimeType=application/x-skrivelio;
+StartupNotify=true

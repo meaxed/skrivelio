@@ -1,0 +1,14 @@
+{
+  "name": "techdoc-mathsvc",
+  "private": true,
+  "version": "0.1.0",
+  "description": "MathJax v3 SVG rendering service for TechDoc (JSON lines over stdio)",
+  "type": "module",
+  "main": "mathsvc.mjs",
+  "scripts": {
+    "start": "node mathsvc.mjs"
+  },
+  "dependencies": {
+    "mathjax-full": "3.2.2"
+  }
+}

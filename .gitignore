@@ -1,0 +1,14 @@
+# Rust build artifacts
+/target/
+
+# Prebuilt PDFium binary (fetched via ./scripts/fetch-pdfium.sh)
+/lib/libpdfium.so
+
+# Node dependencies for mathsvc (installed via `cd mathsvc && npm ci`)
+/mathsvc/node_modules/
+
+# Editor / OS clutter
+*.swp
+*.swo
+*~
+.DS_Store

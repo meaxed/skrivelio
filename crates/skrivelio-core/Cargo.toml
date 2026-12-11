@@ -1,0 +1,18 @@
+[package]
+name = "skrivelio-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Pure-Rust document model, geometry, serialization, undo and project archive for Skrivelio."
+
+[dependencies]
+serde_json.workspace = true
+zip.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
