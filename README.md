@@ -75,6 +75,10 @@ cargo test --workspace
 | Zoom In / Out / Reset | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | Toggle Pages / Properties | `F9` / `F10` |
 
+## Documentation
+
+- [Canvas tools](docs/tools.md) — tool behavior, snapping, and the precision set square
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
