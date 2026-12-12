@@ -2363,7 +2363,10 @@ fn begin_primary(
     event_state: gdk::ModifierType,
     click_count: u32,
 ) {
-    state.borrow().area.grab_focus();
+    // Drop the RefCell borrow before grabbing focus: taking focus away from a SpinButton
+    // synchronously commits its value and emits `value_changed`, which borrows `state` mutably.
+    let area = state.borrow().area.clone();
+    area.grab_focus();
     let mut pending_equation: Option<EquationEditorState> = None;
     let mut pending_math: Option<(usize, usize)> = None;
     let mut started_text = false;
