@@ -20,6 +20,7 @@ mod pdf_import;
 mod properties_panel;
 mod recent;
 mod smoke;
+mod tool_icons;
 mod tools;
 mod window;
 

@@ -104,8 +104,12 @@ fn build_ui(app: &gtk4::Application, initial: Option<PathBuf>) {
     let mut tool_buttons = Vec::new();
     let mut first_tool: Option<gtk4::ToggleButton> = None;
     for tool in ToolKind::all() {
-        let button = gtk4::ToggleButton::with_label(tool.short_label());
+        let button = gtk4::ToggleButton::new();
+        let icon = crate::tool_icons::icon(tool);
+        button.set_child(Some(&icon));
         button.set_tooltip_text(Some(tool.label()));
+        button.update_property(&[gtk4::accessible::Property::Label(tool.label())]);
+        button.connect_toggled(move |_| icon.queue_draw());
         if let Some(first) = &first_tool {
             button.set_group(Some(first));
         } else {

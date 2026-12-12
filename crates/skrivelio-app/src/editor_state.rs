@@ -53,23 +53,6 @@ impl ToolKind {
         }
     }
 
-    /// Compact header-bar label.
-    #[must_use]
-    pub fn short_label(self) -> &'static str {
-        match self {
-            ToolKind::Select => "V",
-            ToolKind::BoxSelect => "B",
-            ToolKind::Text => "T",
-            ToolKind::Math => "∑",
-            ToolKind::Pen => "P",
-            ToolKind::Line => "L",
-            ToolKind::Arrow => "A",
-            ToolKind::Rect => "R",
-            ToolKind::Ellipse => "E",
-            ToolKind::Equation => "Eq",
-        }
-    }
-
     /// True for drawing tools (everything except the select-like tools).
     #[must_use]
     pub fn is_draw(self) -> bool {
