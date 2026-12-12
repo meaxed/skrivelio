@@ -39,6 +39,45 @@ const VIEW_MARGIN_PX: f64 = 24.0;
 const RULER_SNAP_PX: f64 = 30.0;
 /// Extra radius around the protractor half-disc that starts a line at the `0 cm` mark.
 const PROTRACTOR_START_TOL_PX: f64 = 8.0;
+/// Minimum selectable line width in points.
+pub const MIN_STROKE_WIDTH_PT: f64 = 0.1;
+/// Line width at the centre of the non-linear width slider.
+pub const STROKE_WIDTH_SLIDER_MIDPOINT_PT: f64 = 1.5;
+/// Maximum selectable line width in points.
+pub const MAX_STROKE_WIDTH_PT: f64 = 10.0;
+/// Keyboard increment in normalized slider units.
+pub const STROKE_WIDTH_SLIDER_STEP: f64 = 0.01;
+
+/// Map a normalized slider position (`0..=1`) to a line width in points.
+///
+/// The scale is piecewise linear so that the slider centre is exactly
+/// [`STROKE_WIDTH_SLIDER_MIDPOINT_PT`]: the lower half covers the small, precise pen widths and
+/// the upper half covers the remaining bold widths.
+#[must_use]
+pub fn stroke_width_from_slider(position: f64) -> f64 {
+    let position = position.clamp(0.0, 1.0);
+    if position <= 0.5 {
+        MIN_STROKE_WIDTH_PT
+            + (position / 0.5) * (STROKE_WIDTH_SLIDER_MIDPOINT_PT - MIN_STROKE_WIDTH_PT)
+    } else {
+        STROKE_WIDTH_SLIDER_MIDPOINT_PT
+            + ((position - 0.5) / 0.5) * (MAX_STROKE_WIDTH_PT - STROKE_WIDTH_SLIDER_MIDPOINT_PT)
+    }
+}
+
+/// Map a line width in points back to the normalized slider position (`0..=1`).
+#[must_use]
+pub fn stroke_width_to_slider(width_pt: f64) -> f64 {
+    let width = width_pt.clamp(MIN_STROKE_WIDTH_PT, MAX_STROKE_WIDTH_PT);
+    if width <= STROKE_WIDTH_SLIDER_MIDPOINT_PT {
+        (width - MIN_STROKE_WIDTH_PT) / (STROKE_WIDTH_SLIDER_MIDPOINT_PT - MIN_STROKE_WIDTH_PT)
+            * 0.5
+    } else {
+        0.5 + (width - STROKE_WIDTH_SLIDER_MIDPOINT_PT)
+            / (MAX_STROKE_WIDTH_PT - STROKE_WIDTH_SLIDER_MIDPOINT_PT)
+            * 0.5
+    }
+}
 
 /// GTK widgets that the canvas updates or keeps in sync.
 pub struct Chrome {
@@ -2133,6 +2172,10 @@ fn connect(state: &Rc<RefCell<Canvas>>) {
                 canvas.drag_surface = None;
                 canvas.cache.clear_excluded_base();
                 canvas.refresh_chrome();
+                // Repaint immediately with the cached/bucketed raster so the zoom follows the
+                // wheel without waiting for the settle timer. The timer still re-renders a crisp
+                // surface at the final exact zoom once the gesture stops.
+                canvas.area.queue_draw();
                 settle = true;
             } else {
                 if shift {
@@ -3777,7 +3820,7 @@ pub fn set_fill_color(state: &Rc<RefCell<Canvas>>, color: Option<&str>) {
 /// Update the stroke width and apply it to a compatible selection.
 pub fn set_stroke_width(state: &Rc<RefCell<Canvas>>, width: f64) {
     let mut canvas = state.borrow_mut();
-    let width = width.clamp(0.5, 20.0);
+    let width = width.clamp(MIN_STROKE_WIDTH_PT, MAX_STROKE_WIDTH_PT);
     canvas.editor.draw_style.width_pt = width;
     style_changed(&mut canvas, StyleChange::Width(width));
 }
@@ -4275,6 +4318,30 @@ mod tests {
             (actual - expected).abs() < 1e-6,
             "expected {expected}, got {actual}"
         );
+    }
+
+    #[test]
+    fn stroke_width_slider_is_non_linear_with_1_5_pt_in_the_middle() {
+        approx(stroke_width_from_slider(0.0), MIN_STROKE_WIDTH_PT);
+        approx(
+            stroke_width_from_slider(0.5),
+            STROKE_WIDTH_SLIDER_MIDPOINT_PT,
+        );
+        approx(stroke_width_from_slider(1.0), MAX_STROKE_WIDTH_PT);
+        assert!(
+            stroke_width_from_slider(0.25) < 1.0,
+            "the lower half must stay focused on small widths"
+        );
+
+        for width in [0.1, 0.25, 0.75, 1.5, 2.4, 5.0, 10.0] {
+            approx(
+                stroke_width_from_slider(stroke_width_to_slider(width)),
+                width,
+            );
+        }
+
+        approx(stroke_width_from_slider(-1.0), MIN_STROKE_WIDTH_PT);
+        approx(stroke_width_from_slider(2.0), MAX_STROKE_WIDTH_PT);
     }
 
     #[test]

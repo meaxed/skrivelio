@@ -215,17 +215,32 @@ fn build_ui(app: &gtk4::Application, initial: Option<PathBuf>) {
     let fill_drop =
         gtk4::DropDown::from_strings(&["None", "Black", "Red", "Blue", "Green", "Yellow"]);
     let dash_drop = gtk4::DropDown::from_strings(&["Solid", "Dash", "Dot"]);
-    let width_spin = gtk4::SpinButton::with_range(0.5, 20.0, 0.5);
-    width_spin.set_value(style.width_pt);
-    width_spin.set_tooltip_text(Some("Stroke width in points"));
+    let width_scale = gtk4::Scale::with_range(
+        gtk4::Orientation::Horizontal,
+        0.0,
+        1.0,
+        canvas::STROKE_WIDTH_SLIDER_STEP,
+    );
+    width_scale.set_value(canvas::stroke_width_to_slider(style.width_pt));
+    width_scale.set_increments(canvas::STROKE_WIDTH_SLIDER_STEP, 0.1);
+    width_scale.set_format_value_func(|_, position| {
+        format!("{:.1} pt", canvas::stroke_width_from_slider(position))
+    });
+    width_scale.set_draw_value(true);
+    width_scale.set_value_pos(gtk4::PositionType::Right);
+    width_scale.set_width_request(150);
+    width_scale.set_tooltip_text(Some(
+        "Line width in points, 0.1–10 pt with finer control below 1.5 pt \
+         (pen, line, arrow, rect and ellipse)",
+    ));
 
     let style_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     style_bar.append(&gtk4::Label::new(Some("Stroke")));
     style_bar.append(&stroke_drop);
     style_bar.append(&gtk4::Label::new(Some("Fill")));
     style_bar.append(&fill_drop);
-    style_bar.append(&gtk4::Label::new(Some("Width")));
-    style_bar.append(&width_spin);
+    style_bar.append(&gtk4::Label::new(Some("Line width")));
+    style_bar.append(&width_scale);
     style_bar.append(&gtk4::Label::new(Some("Dash")));
     style_bar.append(&dash_drop);
     let line_length = gtk4::SpinButton::with_range(0.01, 10000.0, 0.1);
@@ -616,8 +631,8 @@ fn build_ui(app: &gtk4::Application, initial: Option<PathBuf>) {
     }
     {
         let state = Rc::clone(&state);
-        width_spin.connect_value_changed(move |spin| {
-            canvas::set_stroke_width(&state, spin.value());
+        width_scale.connect_value_changed(move |scale| {
+            canvas::set_stroke_width(&state, canvas::stroke_width_from_slider(scale.value()));
         });
     }
     {

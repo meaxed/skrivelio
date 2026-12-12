@@ -265,16 +265,13 @@ impl DrawController {
             | ToolKind::Equation => return Ok(false),
         };
         self.points.clear();
-        let object_id = final_object.id().to_string();
         let command = commands::add_object(&state.project.document, &page_id, final_object, None)
             .map_err(|error| error.to_string())?;
-        let changed = state
+        // Leave the new object unselected: a selection box around the ink would otherwise sit on
+        // top of the page and interfere with continued writing/drawing.
+        state
             .execute_command(command, None)
-            .map_err(|error| error.to_string())?;
-        if changed {
-            state.set_selection(&page_id, vec![object_id]);
-        }
-        Ok(changed)
+            .map_err(|error| error.to_string())
     }
 
     /// Cancel the active draft with no command.
@@ -382,6 +379,62 @@ mod tests {
                 }
             };
             assert_eq!(page.objects[0].object_type(), expected);
+        }
+    }
+
+    #[test]
+    fn drawing_does_not_leave_the_new_object_selected() {
+        for tool in [
+            ToolKind::Pen,
+            ToolKind::Line,
+            ToolKind::Arrow,
+            ToolKind::Rect,
+            ToolKind::Ellipse,
+        ] {
+            let end = if tool == ToolKind::Pen {
+                Point::new(90.0, 70.0)
+            } else {
+                Point::new(100.0, 80.0)
+            };
+            let (state, _controller) = draw(tool, end, Modifiers::default());
+            assert!(
+                state.selection.is_empty(),
+                "{tool:?} left a selection box on the finished drawing"
+            );
+        }
+    }
+
+    #[test]
+    fn draw_style_width_applies_to_every_draw_tool() {
+        for tool in [
+            ToolKind::Pen,
+            ToolKind::Line,
+            ToolKind::Arrow,
+            ToolKind::Rect,
+            ToolKind::Ellipse,
+        ] {
+            let mut state = blank_state();
+            state.draw_style.width_pt = 4.5;
+            let mut controller = DrawController::new();
+            controller.set_tool(tool);
+            let start = Point::new(10.0, 10.0);
+            let end = Point::new(100.0, 80.0);
+            assert!(controller.press(&mut state, start, Modifiers::default()));
+            controller.move_to(end, Modifiers::default());
+            assert!(controller
+                .release(&mut state, end, Modifiers::default())
+                .unwrap());
+            let page = state.project.document.pages.get(&page_id(&state)).unwrap();
+            let width = match &page.objects[0] {
+                Object::Stroke(stroke) => stroke.width_pt,
+                Object::Line(line) | Object::Arrow(line) => line.width_pt,
+                Object::Rect(shape) | Object::Ellipse(shape) => shape.stroke_width_pt,
+                other => panic!("unexpected object {other:?}"),
+            };
+            assert!(
+                (width - 4.5).abs() <= 1e-9,
+                "{tool:?} ignored the draw style width: {width}"
+            );
         }
     }
 
